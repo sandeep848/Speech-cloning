@@ -53,6 +53,7 @@ export default function App() {
   const [ratingJob, setRatingJob] = useState('');
   const [agreement, setAgreement] = useState('');
   const [selectedMetricModel, setSelectedMetricModel] = useState<string>('all');
+  const [normalizeLength, setNormalizeLength] = useState(false);
   const dragged = useRef('');
   const [clock, setClock] = useState(Date.now());
 
@@ -263,7 +264,7 @@ export default function App() {
         </header>
 
         {job?.status === 'complete' && job.audio_url ? (
-          <AudioPlayer path={job.audio_url} />
+          <AudioPlayer path={job.audio_url + (normalizeLength && canNormalizeLength ? '?normalize_length=1' : '')} />
         ) : (
           <div className="empty-track">
             <div className="track-line" />
@@ -364,6 +365,9 @@ export default function App() {
   }
 
   const completedJobs = jobs.filter((j) => j.status === 'complete');
+  const canNormalizeLength =
+    completedJobs.filter((job) => job.audio_url).length >= 2 &&
+    jobs.every((job) => job.status !== 'pending' && job.status !== 'running');
   const getLeader = (def: MetricDef) => {
     if (completedJobs.length < 2) return null;
     let bestJob: Job | null = null;
@@ -431,6 +435,19 @@ export default function App() {
             )}
             <div className="drop-hint">Tap Add or Remove to select engines. Use arrows to change their order.</div>
           </section>
+
+          <label className="length-normalization">
+            <input
+              type="checkbox"
+              checked={normalizeLength}
+              disabled={!canNormalizeLength}
+              onChange={(event) => setNormalizeLength(event.target.checked)}
+            />
+            Match playback lengths using silence
+          </label>
+          {normalizeLength && canNormalizeLength && (
+            <p className="sidebar-note">Clips stay at their original length if there is too little silence. Downloads and blind ratings use original audio.</p>
+          )}
 
           <div className="side-title" style={{ marginTop: '24px' }}>
             SPEECH PRESETS

@@ -85,6 +85,13 @@ async function fits(page, name) {
       await page.getByRole('button',{name:'Generate Comparison',exact:true}).click();
       await page.locator('.voice-card:not(.reference) audio').first().waitFor();
       await fits(page,`${width}: populated comparison`);
+      if (width === 1440) {
+        const toggle = page.getByRole('checkbox', { name: 'Match playback lengths using silence' });
+        const player = page.locator('.voice-card:not(.reference) audio').first();
+        await toggle.check();
+        assert.match(await player.getAttribute('src'), /\?normalize_length=1$/);
+        assert.doesNotMatch(await page.getByRole('link', { name: 'Download WAV', exact: true }).first().getAttribute('href'), /normalize_length/);
+      }
       assert.equal((await page.getByRole('link',{name:'Export All',exact:true}).textContent()).trim(), 'Export All');
       if(width===390 && process.env.RESP_SCREENSHOTS) {
         await mkdir(process.env.RESP_SCREENSHOTS,{recursive:true});

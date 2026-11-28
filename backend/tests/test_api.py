@@ -173,6 +173,7 @@ def test_auth_cookie_audio_and_cors(monkeypatch):
 
 
 def test_parallel_models_and_cache(monkeypatch):
+    monkeypatch.setenv("PARALLEL_INFERENCE", "1")
     monkeypatch.setenv("AUTO_EVALUATE", "0")
     monkeypatch.setattr(
         direct_inference,
@@ -443,3 +444,57 @@ def test_readiness_requires_loaded_models_not_only_imports(monkeypatch):
         assert api.get('/api/ready').status_code == 503
         monkeypatch.setattr(direct_inference, 'model_availability', lambda model: {'configured': True, 'loaded': True})
         assert api.get('/api/ready').status_code == 200
+
+
+def test_evaluation_reads_a_consistent_snapshot(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    database = tmp_path / "snapshot.sqlite3"
+    with backend.db() as source, sqlite3.connect(database) as target:
+        source.backup(target)
+        target.execute("PRAGMA journal_mode=WAL")
+    monkeypatch.setattr(backend, "DB", database)
+    connect = backend.db
+    with connect() as db:
+        db.execute("INSERT INTO jobs (id,status) VALUES ('snapshot','complete')")
+        db.execute("INSERT INTO evaluation_runs (job_id,status) VALUES ('snapshot','running')")
+
+    @contextmanager
+    def interleaved_db():
+        with connect() as reader:
+            def finish_evaluation(statement):
+                if statement.startswith("SELECT status,error FROM evaluation_runs"):
+                    with connect() as writer:
+                        writer.execute("INSERT INTO metrics VALUES ('snapshot','wer',0,'test')")
+                        writer.execute("UPDATE evaluation_runs SET status='completed' WHERE job_id='snapshot'")
+
+            reader.set_trace_callback(finish_evaluation)
+            yield reader
+
+    monkeypatch.setattr(backend, "db", interleaved_db)
+    first = backend.evaluations("snapshot")
+    assert first["status"] == "running" and first["metrics"] == []
+    monkeypatch.setattr(backend, "db", connect)
+    completed = backend.evaluations("snapshot")
+    assert completed["status"] == "completed"
+    assert completed["metrics"] == [{"name": "wer", "value": 0.0, "evaluator": "test"}]
+
+
+def test_length_preview_keeps_original_when_it_cannot_preserve_audio(tmp_path):
+    first, second = tmp_path / "first.wav", tmp_path / "second.wav"
+    first_pcm, second_pcm = b"\x02\x00" * 8000, b"\x03\x00" * 24000
+    for path, pcm in ((first, first_pcm), (second, second_pcm)):
+        with wave.open(str(path), "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            audio.writeframes(pcm)
+    with TestClient(backend.app) as api:
+        with backend.db() as db:
+            db.executemany(
+                "INSERT INTO jobs (id,batch_id,status,output) VALUES (?, ?, ?, ?)",
+                [("preview-a", "preview", "complete", str(first)),
+                 ("preview-b", "preview", "complete", str(second))],
+            )
+        response = api.get("/api/recordings/preview-b/audio?normalize_length=1")
+        assert response.status_code == 200
+        assert response.content == second.read_bytes()

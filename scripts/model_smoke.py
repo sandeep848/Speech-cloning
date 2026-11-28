@@ -65,7 +65,7 @@ def main():
                         '_output': str(output),
                     })
             evaluator = Evaluator()
-            required = {'wer', 'cer', 'ecapa_similarity', 'scoreq', 'dnsmos_sig', 'dnsmos_bak', 'dnsmos_ovrl', 'rtf'}
+            required = {'wer', 'cer', 'ecapa_similarity', 'scoreq', 'dnsmos_sig', 'dnsmos_bak', 'dnsmos_ovrl', 'rtf', 'prosody_similarity', 'loudness_diff_db'}
             for record in report['records']:
                 values = evaluator.evaluate(record['_output'], str(reference),
                                             'Hallo Welt. Dies ist ein Funktionstest.', record['elapsed_s'])

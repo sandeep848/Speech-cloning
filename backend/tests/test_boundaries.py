@@ -200,3 +200,28 @@ def test_streamed_body_limit_without_content_length():
         assert api.post('/', content=b'abcd').status_code == 200
         assert api.post('/', content=iter([b'abc', b'def'])).status_code == 413
         assert api.post('/', content=b'abcde').status_code == 413
+
+
+@pytest.mark.parametrize("target_frames", [3200, 4800])
+def test_adjustment_changes_only_digital_silence(tmp_path, target_frames):
+    import io
+    import wave
+    import numpy as np
+    from app.services.audio import adjust_silent_pauses
+
+    path = tmp_path / "original.wav"
+    # Low-amplitude speech-like samples and different channels must be kept exactly.
+    head = np.tile([[1, 0]], (800, 1))
+    tail = np.tile([[5, -9]], (1200, 1))
+    samples = np.vstack((head, np.zeros((2000, 2)), tail)).astype("<i2")
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((2, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(samples.tobytes())
+    original = path.read_bytes()
+    adjusted = adjust_silent_pauses(path, target_frames / 8000)
+    assert adjusted is not None
+    with wave.open(io.BytesIO(adjusted), "rb") as audio:
+        assert audio.getnframes() == target_frames
+        actual = np.frombuffer(audio.readframes(target_frames), dtype="<i2").reshape(-1, 2)
+    np.testing.assert_array_equal(actual[np.any(actual != 0, axis=1)], np.vstack((head, tail)))
+    assert path.read_bytes() == original

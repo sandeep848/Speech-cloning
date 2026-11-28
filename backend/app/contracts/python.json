@@ -254,7 +254,7 @@
     "returns": null
   },
   "backend/backend.py:recording": {
-    "arguments": "arguments(posonlyargs=[], args=[arg(arg='job_id', annotation=Name(id='str', ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[])",
+    "arguments": "arguments(posonlyargs=[], args=[arg(arg='job_id', annotation=Name(id='str', ctx=Load())), arg(arg='normalize_length', annotation=Name(id='bool', ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=False)])",
     "async": false,
     "decorators": [
       "Call(func=Attribute(value=Name(id='app', ctx=Load()), attr='get', ctx=Load()), args=[Constant(value='/api/recordings/{job_id}/audio')], keywords=[])"
@@ -346,7 +346,7 @@
     "returns": null
   },
   "backend/models/__init__.py:generate_audio": {
-    "arguments": "arguments(posonlyargs=[], args=[arg(arg='model_id', annotation=Name(id='str', ctx=Load())), arg(arg='text', annotation=Name(id='str', ctx=Load())), arg(arg='reference', annotation=Name(id='Path', ctx=Load())), arg(arg='transcript', annotation=Name(id='str', ctx=Load())), arg(arg='output', annotation=Name(id='Path', ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[])",
+    "arguments": "arguments(posonlyargs=[], args=[arg(arg='model_id', annotation=Name(id='str', ctx=Load())), arg(arg='text', annotation=Name(id='str', ctx=Load())), arg(arg='reference', annotation=Name(id='Path', ctx=Load())), arg(arg='transcript', annotation=Name(id='str', ctx=Load())), arg(arg='output', annotation=Name(id='Path', ctx=Load()))], kwonlyargs=[arg(arg='job_id', annotation=Name(id='str', ctx=Load())), arg(arg='batch_id', annotation=Name(id='str', ctx=Load())), arg(arg='log_csv', annotation=Name(id='bool', ctx=Load()))], kw_defaults=[Constant(value=''), Constant(value=''), Constant(value=False)], defaults=[])",
     "async": false,
     "decorators": [],
     "returns": "Constant(value=None)"

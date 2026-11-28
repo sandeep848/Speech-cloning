@@ -37,10 +37,11 @@ def test_comma_and_sentence_boundaries_keep_context():
         models.split_speech_sentences('x' * 500)
 
 
-def test_join_pause_is_bounded_and_preserves_all_speech():
+def test_join_pause_is_bounded_and_preserves_all_speech(monkeypatch):
+    monkeypatch.setenv("SENTENCE_PAUSE_MS", "260")
     a = tone()
     result = models.assemble_speech_waveform([a, a], 24000 * 40, texts=['Hello.', 'World.'])
-    assert len(result) == len(a) * 2 + int(24000 * .32)
+    assert len(result) == len(a) * 2 + int(24000 * .26)
     np.testing.assert_array_equal(result[:len(a)], a)
     np.testing.assert_array_equal(result[-len(a):], a)
 
@@ -154,7 +155,7 @@ def test_xtts_uses_full_reference_conditioning(monkeypatch, tmp_path):
             return 'latent', 'speaker'
         def inference(self, **kwargs):
             calls.append(kwargs)
-            return {'wav': tone(seconds=.5 / kwargs['speed'])}
+            return {'wav': tone(seconds=.5 / kwargs['speed']) * 5.0}
     engine = Engine()
     monkeypatch.setattr(adapter, 'load', lambda: SimpleNamespace(synthesizer=SimpleNamespace(
         tts_model=engine, output_sample_rate=24000)))
@@ -169,6 +170,20 @@ def test_xtts_uses_full_reference_conditioning(monkeypatch, tmp_path):
     assert conditioning[0]['gpt_cond_len'] == 30
     assert calls[0]['repetition_penalty'] == 10.0
     assert calls[0]['speed'] == 1.0
+    assert [c['text'] for c in calls[:2]] == ['Hallo, Welt.', 'Noch ein Satz.']
+    active = samples[np.abs(samples) > 0.005]
+    assert abs(float(np.sqrt(np.mean(active ** 2))) - 0.064) < 0.01
+    invalid_attempts = []
+
+    def runaway(**kwargs):
+        invalid_attempts.append(kwargs)
+        return {"wav": tone(seconds=4)}
+
+    monkeypatch.setattr(engine, "inference", runaway)
+    with pytest.raises(RuntimeError, match="complete clause"):
+        adapter.synthesize("Hallo, Welt.", ref, "")
+    assert len(invalid_attempts) == 2
+
 
 
 def test_cosy_internal_pieces_are_contiguous(monkeypatch, tmp_path):

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import uuid
@@ -20,6 +21,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import logging
 from pathlib import Path
+from statistics import median
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -36,7 +38,7 @@ from app.security.session import authenticated, session_signature, create_sessio
 from app.config import validate_environment
 from app.security.rate_limit import RateLimiter
 from app.security.body_limit import BodyLimitMiddleware
-from app.services.audio import validate_pcm, atomic_write
+from app.services.audio import validate_pcm, atomic_write, adjust_silent_pauses
 from app.repositories import jobs as job_repository
 
 ROOT = Path(
@@ -58,6 +60,7 @@ LABELS = {"qwen3": "Qwen3-TTS", "cosyvoice3": "CosyVoice 3", "xtts-v2": "XTTS-v2
 POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="inference")
 EVAL_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation")
 MODEL_LOCKS = {model: asyncio.Lock() for model in MODEL_IDS}
+INFERENCE_LOCK = asyncio.Lock()
 MAX_PENDING = int(os.getenv("MAX_PENDING_JOBS", "12"))
 TASKS: dict[str, asyncio.Task] = {}
 GENERATION_ADMISSION = asyncio.Lock()
@@ -237,7 +240,7 @@ def health():
     return {
         "status": "ok",
         "inference": "direct-single-environment",
-        "execution": "parallel",
+        "execution": "parallel" if os.getenv("PARALLEL_INFERENCE", "0") == "1" else "sequential",
         "reference_configured": REFERENCE_AUDIO.is_file(),
     }
 
@@ -414,6 +417,20 @@ def execute_worker(
             value = get_timing(temporary, key)
             if value is not None:
                 record_timing(output, key, value)
+        try:
+            from models import append_generation_timing_csv
+            with db() as c:
+                job = c.execute("SELECT batch_id FROM jobs WHERE id=?", (job_id,)).fetchone()
+            with wave.open(str(output), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            append_generation_timing_csv(
+                model_id=model_id, text=text, audio_duration_s=duration,
+                generation_time_s=t_elapsed, first_audio_ms=get_timing(output, "first_audio_ms"),
+                job_id=job_id, batch_id=job["batch_id"] if job else "", language=language,
+                csv_path=ROOT / "generation_timings.csv",
+            )
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("Could not record generation timing for %s (%s)", job_id, type(exc).__name__)
         return str(output), t_elapsed
     except Exception:
         temporary.unlink(missing_ok=True)
@@ -518,7 +535,8 @@ def auto_evaluate(job_id):
 
 
 async def run_job(job_id, model, text, path, reference_text, language="German"):
-    async with MODEL_LOCKS[model]:
+    lock = MODEL_LOCKS[model] if os.getenv("PARALLEL_INFERENCE", "0") == "1" else INFERENCE_LOCK
+    async with lock:
         for retry in range(3):
             with db() as c:
                 row = c.execute("SELECT attempts FROM job_inputs WHERE job_id=?", (job_id,)).fetchone()
@@ -631,12 +649,12 @@ async def _generate(request: GenerateRequest):
                         request.text.strip(),
                         effective_transcript,
                         req_lang,
-                        "native-speed-batching-v3",
-                        os.getenv("MODEL_CACHE_VERSION", "6"),
+                        "native-speed-batching-v7",
+                        os.getenv("MODEL_CACHE_VERSION", "13"),
                         {key: value for key, value in os.environ.items()
                          if key.startswith(("QWEN_", "XTTS_", "COSY_"))
                          or key in ("MAX_INTERNAL_PAUSE_MS", "MODEL_DEVICE", "SPEECH_RATE",
-                                        "COMMA_PAUSE_MS", "SENTENCE_PAUSE_MS",
+                                        "COMMA_PAUSE_MS", "SENTENCE_PAUSE_MS", "SPLIT_ON_COMMA",
                                         "PARAGRAPH_PAUSE_MS", "CONTINUATION_PAUSE_MS")},
                         os.getenv("QWEN_MODEL", ""),
                         os.getenv("COSY_MODEL_DIR", ""),
@@ -742,14 +760,42 @@ def batch(batch_id: str):
 
 
 @app.get("/api/recordings/{job_id}/audio")
-def recording(job_id: str):
+def recording(job_id: str, normalize_length: bool = False):
     with db() as c:
         row = c.execute(
-            "SELECT output FROM jobs WHERE id=? AND status='complete'", (job_id,)
+            "SELECT output,batch_id FROM jobs WHERE id=? AND status='complete'", (job_id,)
         ).fetchone()
-    if not row or not row["output"] or not Path(row["output"]).exists():
-        raise HTTPException(404, "Recording not available")
-    return FileResponse(row["output"], media_type="audio/wav", filename=f"{job_id}.wav")
+        if not row or not row["output"] or not Path(row["output"]).is_file():
+            raise HTTPException(404, "Recording not available")
+        original = FileResponse(row["output"], media_type="audio/wav", filename=f"{job_id}.wav")
+        if not normalize_length:
+            return original
+        siblings = c.execute(
+            "SELECT status, output FROM jobs WHERE batch_id=?", (row["batch_id"],)
+        ).fetchall()
+
+    if any(sibling["status"] in ("pending", "running") for sibling in siblings):
+        return original
+    durations = []
+    for sibling in siblings:
+        if sibling["status"] == "complete" and sibling["output"]:
+            try:
+                with wave.open(sibling["output"], "rb") as audio:
+                    durations.append(audio.getnframes() / audio.getframerate())
+            except (OSError, EOFError, wave.Error):
+                continue
+    if len(durations) < 2:
+        return original
+    try:
+        preview = adjust_silent_pauses(Path(row["output"]), median(durations))
+    except (OSError, EOFError, wave.Error):
+        return original
+    if preview is None:
+        return original
+    return StreamingResponse(
+        io.BytesIO(preview), media_type="audio/wav",
+        headers={"Content-Disposition": f'inline; filename="{job_id}_pause_adjusted.wav"'},
+    )
 
 
 @app.get("/api/experiments")
@@ -765,6 +811,7 @@ def experiments(limit: int = 30):
 @app.get("/api/evaluations/{job_id}")
 def evaluations(job_id: str):
     with db() as c:
+        c.execute("BEGIN")
         exists = c.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not exists:
             raise HTTPException(404, "Unknown job")
@@ -1006,6 +1053,26 @@ def export_batch(batch_id: str):
         },
     )
 
+
+@app.get("/api/timings/csv")
+def export_timings_csv():
+    from models import TIMINGS_CSV_COLUMNS
+
+    csv_path = ROOT / "generation_timings.csv"
+    if not csv_path.is_file():
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(TIMINGS_CSV_COLUMNS)
+        return StreamingResponse(
+            io.BytesIO(out.getvalue().encode("utf-8")),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="generation_timings.csv"'},
+        )
+    return FileResponse(
+        csv_path,
+        media_type="text/csv",
+        filename="generation_timings.csv",
+    )
 
 
 

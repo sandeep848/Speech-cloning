@@ -103,14 +103,23 @@ def test_evaluators_default_to_cpu_even_when_gpu_exists(monkeypatch):
 
 
 def test_benchmark_statistics_preserve_actual_values_and_missing_metrics():
-    from benchmark import metric_statistics
-    rows=[{'model':'qwen3','metrics':{'latency_s':value}} for value in [1,2,20]]
-    rows.append({'model':'qwen3','metrics':{'wer':.1}})
-    rows.append({'model':'xtts-v2','metrics':{'latency_s':.01}})
+    from benchmark import compare_cpu_gpu, metric_statistics
+    rows=[{'model':'qwen3','device':'cpu','script_index':value,'elapsed':4.0,'metrics':{'latency_s':value,'rtf':2.0}} for value in [1,2,20]]
+    rows.append({'model':'qwen3','device':'gpu','script_index':1,'elapsed':1.0,'metrics':{'wer':.1,'rtf':0.5}})
+    rows.append({'model':'xtts-v2','device':'gpu','script_index':0,'elapsed':0.5,'metrics':{'latency_s':.01}})
     stats=metric_statistics(rows,'qwen3')
     assert stats['latency_s']=={'n':3,'median':2,'mean':23/3,'min':1,'max':20,'p95_nearest_rank':20}
     assert stats['wer']['n']==1 and stats['wer']['median']==.1
     assert 'scoreq' not in stats
+    cmp=compare_cpu_gpu(rows,['qwen3','xtts-v2'])
+    assert cmp['qwen3']['cpu_median_s']==4.0 and cmp['qwen3']['gpu_median_s']==1.0
+    assert cmp['qwen3']['speedup_x']==4.0 and cmp['qwen3']['time_saved_s']==3.0
+    assert cmp['qwen3']['paired_trials'] == 1
+    assert cmp['qwen3']['unpaired_cpu_trials'] == 2
+    assert 'speedup_x' not in cmp['xtts-v2']
+
+    unmatched = compare_cpu_gpu(rows[1:], ['qwen3'])['qwen3']
+    assert unmatched['paired_trials'] == 0 and 'speedup_x' not in unmatched
 
 
 def test_reference_diagnostics_report_clipping_and_quiet_audio(tmp_path):
@@ -148,3 +157,14 @@ def test_qwen_recovers_from_batch_oom_without_losing_text(monkeypatch,tmp_path):
     qwen.synthesize('One. Two. Three. Four.',ref,'Ref')
     assert calls==['One.',['Two.','Three.'],'Two.','Three.','Four.']
     assert cleared==[True]
+
+
+def test_silent_clips_have_no_prosody_score(tmp_path):
+    import soundfile as sf
+    from evaluator import _prosody_and_loudness_metrics
+
+    audio = tmp_path / "silence.wav"
+    sf.write(audio, np.zeros(8000), 8000)
+    assert _prosody_and_loudness_metrics(str(audio), str(audio)) == [
+        ("loudness_diff_db", 0.0, "active-rms-dbfs")
+    ]

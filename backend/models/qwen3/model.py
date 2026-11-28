@@ -13,22 +13,37 @@ _engine = None
 _prompt_cache: dict[tuple[str, float, str], object] = {}
 
 
+def _is_valid_weights_dir(d: Path) -> bool:
+    if not (d / "config.json").is_file():
+        return False
+    return any((d / cp).is_file() for cp in ("model.safetensors", "pytorch_model.bin"))
+
+
 def _resolve_weights_dir() -> str:
     env_dir = os.getenv("QWEN_MODEL_DIR")
-    target = Path(env_dir).resolve() if env_dir else MODEL_DIR
-
-    if (target / "config.json").is_file():
-        return str(target)
+    cache_base = Path(
+        os.getenv("VOICE_STUDIO_MODEL_CACHE", str(Path.home() / ".cache/voice-studio"))
+    ).expanduser()
+    candidates = []
+    if env_dir:
+        candidates.append(Path(env_dir).resolve())
+    candidates.extend([
+        (cache_base / "qwen3").resolve(),
+        MODEL_DIR.resolve(),
+    ])
+    for cand in candidates:
+        if _is_valid_weights_dir(cand):
+            return str(cand)
 
     # Check local HuggingFace cache (respecting HF_HOME)
-    hf_home = Path(os.getenv("HF_HOME", str(Path.home() / ".cache/huggingface"))).resolve()
+    hf_home = Path(os.getenv("HF_HOME", str(cache_base / "hf"))).resolve()
     for search_dir in (
         hf_home / "hub" / f"models--{REPO_ID.replace('/', '--')}" / "snapshots",
         Path.home() / ".cache/huggingface/hub" / f"models--{REPO_ID.replace('/', '--')}" / "snapshots",
     ):
         if search_dir.is_dir():
             snapshots = sorted(
-                [p for p in search_dir.iterdir() if (p / "config.json").is_file()],
+                [p for p in search_dir.iterdir() if _is_valid_weights_dir(p)],
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -38,12 +53,26 @@ def _resolve_weights_dir() -> str:
     # First-time deployment: download weights into target
     from huggingface_hub import snapshot_download
 
+    target = Path(env_dir).resolve() if env_dir else (cache_base / "qwen3").resolve()
     if target.is_symlink() and not target.exists():
         target.unlink()
 
     target.mkdir(parents=True, exist_ok=True)
     snapshot_download(repo_id=REPO_ID, local_dir=str(target))
     return str(target)
+
+
+def _force_submodel_attn(module, attn_impl: str) -> None:
+    """Propagate attn_implementation to nested talker, code_predictor, and speech_tokenizer configs."""
+    if module is None:
+        return
+    cfg = getattr(module, "config", None)
+    if cfg is not None:
+        cfg._attn_implementation = attn_impl
+    for child in getattr(module, "modules", lambda: ())():
+        c_cfg = getattr(child, "config", None)
+        if c_cfg is not None:
+            c_cfg._attn_implementation = attn_impl
 
 
 def load():
@@ -53,6 +82,7 @@ def load():
     import torch
     from models import select_device
     from qwen_tts import Qwen3TTSModel
+    from qwen_tts.inference.qwen3_tts_tokenizer import Qwen3TTSTokenizer
 
     device = select_device("MODEL_DEVICE")
     dtype = (
@@ -68,12 +98,27 @@ def load():
     )
     if attn_impl not in ("eager", "sdpa", "flash_attention_2"):
         raise ValueError("QWEN_ATTN_IMPLEMENTATION must be eager, sdpa or flash_attention_2")
-    _engine = Qwen3TTSModel.from_pretrained(
-        weights_path,
-        device_map=device,
-        dtype=dtype,
-        attn_implementation=attn_impl,
-    )
+
+    orig_tok_from_pretrained = Qwen3TTSTokenizer.from_pretrained
+
+    @classmethod
+    def _patched_tok_from_pretrained(cls, pretrained_model_name_or_path: str, *args, **kwargs):
+        kwargs.setdefault("attn_implementation", attn_impl)
+        return orig_tok_from_pretrained.__func__(cls, pretrained_model_name_or_path, *args, **kwargs)
+
+    Qwen3TTSTokenizer.from_pretrained = _patched_tok_from_pretrained
+    try:
+        _engine = Qwen3TTSModel.from_pretrained(
+            weights_path,
+            device_map=device,
+            dtype=dtype,
+            attn_implementation=attn_impl,
+        )
+    finally:
+        Qwen3TTSTokenizer.from_pretrained = orig_tok_from_pretrained
+
+    _force_submodel_attn(getattr(_engine, "model", None), attn_impl)
+    _force_submodel_attn(getattr(getattr(_engine, "model", None), "speech_tokenizer", None), attn_impl)
     return _engine
 
 
@@ -124,12 +169,15 @@ def synthesize(
         if not 1 <= batch_size <= 8:
             raise ValueError("QWEN_BATCH_SIZE must be between 1 and 8")
         gen_kwargs = {
-            "temperature": float(os.getenv("QWEN_TEMPERATURE", "0.6")),
-            "top_p": float(os.getenv("QWEN_TOP_P", "0.85")),
-            "top_k": int(os.getenv("QWEN_TOP_K", "30")),
-            "subtalker_temperature": float(os.getenv("QWEN_SUBTALKER_TEMP", "0.6")),
-            "subtalker_top_p": float(os.getenv("QWEN_SUBTALKER_TOP_P", "0.85")),
+            "temperature": float(os.getenv("QWEN_TEMPERATURE", "0.75")),
+            "top_p": float(os.getenv("QWEN_TOP_P", "0.90")),
+            "top_k": int(os.getenv("QWEN_TOP_K", "40")),
+            "repetition_penalty": float(os.getenv("QWEN_REPETITION_PENALTY", "1.08")),
+            "subtalker_temperature": float(os.getenv("QWEN_SUBTALKER_TEMP", "0.75")),
+            "subtalker_top_p": float(os.getenv("QWEN_SUBTALKER_TOP_P", "0.90")),
+            "subtalker_top_k": int(os.getenv("QWEN_SUBTALKER_TOP_K", "40")),
         }
+        non_streaming = os.getenv("QWEN_NON_STREAMING_MODE", "0").lower() in ("1", "true", "yes")
         groups = deque([chunks[:1]] + [chunks[i:i + batch_size] for i in range(1, len(chunks), batch_size)])
         output_rate = None
         while groups:
@@ -137,10 +185,15 @@ def synthesize(
             if not group:
                 continue
             batched = len(group) > 1
+            max_chars_in_group = max(len(t) for t in group)
+            # At 12.5 Hz codec rate, ~2.5 tokens/char + 96 buffer (~8s margin) prevents runaway 170s silence decoding on missed EOS
+            default_max_tokens = min(2048, max(160, int(max_chars_in_group * 2.5) + 96))
+            max_new_tokens = int(os.getenv("QWEN_MAX_NEW_TOKENS", str(default_max_tokens)))
             opts = {
                 "text": group if batched else group[0],
                 "language": lang,
-                "non_streaming_mode": True,
+                "non_streaming_mode": non_streaming,
+                "max_new_tokens": max_new_tokens,
                 **gen_kwargs,
             }
             if prompt_item is not None:
@@ -176,4 +229,21 @@ def synthesize(
         samples = assemble_speech_waveform(wav_parts, rate=rate, texts=chunks,
             pauses_ms=[item.pause_after_ms for item in plan],
             speech_rate=get_speech_rate("qwen3"))
+        try:
+            import soundfile as sf
+            ref_wav, _ = sf.read(ref_str, dtype="float32", always_2d=True)
+            ref_mono = ref_wav.mean(axis=1)
+            ref_act = ref_mono[np.abs(ref_mono) > 0.005]
+            target_rms = float(np.sqrt(np.mean((ref_act if ref_act.size else ref_mono) ** 2)))
+        except Exception:
+            target_rms = 0.0
+        if target_rms > 1e-4 and samples.size:
+            act = samples[np.abs(samples) > 0.005]
+            cur_rms = float(np.sqrt(np.mean((act if act.size else samples) ** 2)))
+            if cur_rms > 1e-6:
+                samples = samples * (target_rms / cur_rms)
+                peak = float(np.max(np.abs(samples)))
+                if peak > 0.92:
+                    samples = samples * (0.92 / peak)
+                samples = samples.astype(np.float32)
         return samples, int(rate)

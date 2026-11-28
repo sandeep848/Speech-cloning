@@ -229,6 +229,84 @@ def _edge_silence_samples(samples, rate: int) -> tuple[int, int]:
     return int(active[0]) * win, max(0, samples.size - int(active[-1] + 1) * win)
 
 
+def _enhance_internal_comma_pauses(samples, text: str, rate: int):
+    """Gently widen natural inter-clause energy valleys at commas without splitting TTS inference."""
+    import re
+    import numpy as np
+
+    if not text:
+        return samples
+    # Count non-decimal commas inside the phrase (excluding trailing punctuation).
+    core_text = text.strip()[:-1] if text.strip() else ""
+    n_commas = len(re.findall(r"(?<!\d),(?=\s)", core_text))
+    if n_commas <= 0 or samples.size < int(rate * 1.2):
+        return samples
+    target_ms = float(os.getenv("COMMA_PAUSE_MS", "120"))
+    if target_ms <= 0:
+        return samples
+
+    win = max(1, int(rate * 0.01))
+    n_wins = samples.size // win
+    if n_wins < 30:
+        return samples
+    rms = np.sqrt(np.mean(samples[: n_wins * win].reshape(n_wins, win) ** 2, axis=1))
+    med_rms = float(np.median(rms))
+    if med_rms <= 1e-5:
+        return samples
+    valley_thresh = med_rms * 0.15
+    margin_wins = max(15, int(0.12 * n_wins))
+    min_sep_wins = max(35, int(0.45 * rate / win))
+
+    candidates = [
+        idx for idx in range(margin_wins, n_wins - margin_wins)
+        if rms[idx] < valley_thresh and rms[idx] <= rms[idx - 1] and rms[idx] <= rms[idx + 1]
+    ]
+    if not candidates:
+        return samples
+    candidates.sort(key=lambda idx: float(rms[idx]))
+    selected = []
+    for idx in candidates:
+        if all(abs(idx - s) >= min_sep_wins for s in selected):
+            selected.append(idx)
+            if len(selected) >= n_commas:
+                break
+    if not selected:
+        return samples
+    selected.sort()
+
+    target_wins = max(1, int((target_ms / 1000.0) * rate / win))
+    parts = []
+    cursor = 0
+    for idx in selected:
+        low_l = idx
+        while low_l > 0 and rms[low_l - 1] < valley_thresh:
+            low_l -= 1
+        low_r = idx
+        while low_r + 1 < n_wins and rms[low_r + 1] < valley_thresh:
+            low_r += 1
+        existing_wins = low_r - low_l + 1
+        needed_wins = min(6, max(0, target_wins - existing_wins))
+        if needed_wins <= 0:
+            continue
+        center_start = idx * win
+        center_end = min(samples.size, (idx + 1) * win)
+        segment = samples[center_start:center_end]
+        split_at = center_start + (int(np.argmin(np.abs(segment))) if segment.size else 0)
+        pad_len = needed_wins * win
+        fill_level = min(1e-5, float(rms[idx]) * 0.25)
+        pad = np.zeros(pad_len, dtype=np.float32)
+        if fill_level > 0:
+            t = np.arange(pad_len, dtype=np.float32)
+            pad = (fill_level * np.sin(2.0 * np.pi * 60.0 * t / rate)).astype(np.float32)
+        parts.append(samples[cursor:split_at])
+        parts.append(pad)
+        cursor = split_at
+    if not parts:
+        return samples
+    parts.append(samples[cursor:])
+    return np.concatenate(parts)
+
+
 def assemble_speech_waveform(chunks: list, target_samples=None, rate: int = 24000,
                              texts: list[str] | None = None,
                              pauses_ms: list[float] | None = None,
@@ -245,6 +323,8 @@ def assemble_speech_waveform(chunks: list, target_samples=None, rate: int = 2400
     previous_tail = 0
     for i, chunk in enumerate(chunks):
         clean = cap_long_pauses(trim_speech_silence(chunk, rate), rate)
+        if texts is not None and i < len(texts):
+            clean = _enhance_internal_comma_pauses(clean, texts[i], rate)
         head, tail = _edge_silence_samples(clean, rate)
         if speech_rate != 1.0:
             # Keep edge margins out of the vocoder: stretching quiet margins can
@@ -256,7 +336,7 @@ def assemble_speech_waveform(chunks: list, target_samples=None, rate: int = 2400
         if i:
             previous = texts[i - 1].rstrip() if texts else ""
             pause_ms = (pauses_ms[i - 1] if pauses_ms is not None else
-                        320 if previous.endswith((".", "!", "?")) else 150)
+                        260 if previous.endswith((".", "!", "?")) else 120)
             pause_samples = max(0, int(rate * pause_ms / 1000) - previous_tail - head)
             parts.append(np.zeros(pause_samples, dtype=np.float32))
         parts.append(clean)
@@ -277,6 +357,20 @@ def _postprocess_audio(samples, rate: int, target_samples=None):
 
 
 _timing_records: dict[str, dict[str, float]] = {}
+_csv_lock = threading.Lock()
+TIMINGS_CSV_COLUMNS = (
+    "timestamp",
+    "batch_id",
+    "job_id",
+    "model_id",
+    "device",
+    "language",
+    "text_length",
+    "audio_duration_s",
+    "generation_time_s",
+    "rtf",
+    "first_audio_ms",
+)
 
 
 def record_timing(path: str | Path, key: str, value: float) -> None:
@@ -291,8 +385,74 @@ def get_timing(path: str | Path, key: str) -> float | None:
     return _timing_records.get(path_str, {}).get(key)
 
 
+def get_model_device(model_id: str) -> str:
+    engine = _engines.get(model_id)
+    if engine is not None:
+        for obj in (engine, getattr(engine, "model", None), getattr(getattr(engine, "synthesizer", None), "tts_model", None)):
+            dev = getattr(obj, "device", None)
+            if dev is not None:
+                return str(dev)
+    return os.getenv("MODEL_DEVICE") or "auto"
+
+
+def append_generation_timing_csv(
+    *,
+    model_id: str,
+    text: str,
+    audio_duration_s: float,
+    generation_time_s: float,
+    first_audio_ms: float | None = None,
+    job_id: str = "",
+    batch_id: str = "",
+    language: str | None = None,
+    device: str | None = None,
+    csv_path: Path | None = None,
+) -> Path:
+    import csv
+    import time
+
+    if csv_path is None:
+        data_root = Path(
+            os.environ.get("VOICE_STUDIO_DATA", Path(__file__).resolve().parents[1] / "data")
+        ).resolve()
+        csv_path = data_root / "generation_timings.csv"
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    effective_lang = language or generation_language()
+    effective_dev = device or get_model_device(model_id)
+    rtf = round(generation_time_s / audio_duration_s, 4) if audio_duration_s > 0 else ""
+    row = [
+        time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        batch_id,
+        job_id,
+        model_id,
+        effective_dev,
+        effective_lang,
+        len(text.strip()),
+        round(audio_duration_s, 4),
+        round(generation_time_s, 4),
+        rtf,
+        round(first_audio_ms, 2) if first_audio_ms is not None else "",
+    ]
+    with _csv_lock:
+        write_header = not csv_path.is_file() or csv_path.stat().st_size == 0
+        with csv_path.open("a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if write_header:
+                writer.writerow(TIMINGS_CSV_COLUMNS)
+            writer.writerow(row)
+    return csv_path
+
+
 def generate_audio(
-    model_id: str, text: str, reference: Path, transcript: str, output: Path
+    model_id: str,
+    text: str,
+    reference: Path,
+    transcript: str,
+    output: Path,
+    *,
+    job_id: str = "",
+    batch_id: str = "",
+    log_csv: bool = False,
 ) -> None:
     import time
     import soundfile as sf
@@ -313,6 +473,22 @@ def generate_audio(
             samples = samples.detach().cpu().numpy()
         samples = _postprocess_audio(samples, int(rate))
         sf.write(str(output), samples, int(rate), subtype="PCM_16")
-        record_timing(output, "latency_s", time.perf_counter() - clock[0])
+        latency_s = time.perf_counter() - clock[0]
+        duration_s = float(len(samples) / int(rate)) if int(rate) > 0 else 0.0
+        record_timing(output, "latency_s", latency_s)
+        record_timing(output, "duration_s", duration_s)
         if clock[1] is not None:
             record_timing(output, "first_audio_ms", clock[1])
+        if log_csv:
+            try:
+                append_generation_timing_csv(
+                    model_id=model_id,
+                    text=text,
+                    audio_duration_s=duration_s,
+                    generation_time_s=latency_s,
+                    first_audio_ms=clock[1],
+                    job_id=job_id or output.stem,
+                    batch_id=batch_id,
+                )
+            except OSError:
+                pass

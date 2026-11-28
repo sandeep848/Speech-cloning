@@ -34,16 +34,36 @@ SETTINGS = (
 )
 PACKAGE_NAMES = ("torch", "torchaudio", "qwen-tts", "coqui-tts",
                  "librosa", "soundfile", "transformers", "numpy")
-DEFAULT_TEXT = "Hallo, heute testen wir die natürlich klingende Stimme. Sie spricht in normalem Tempo, mit verständlichen Pausen."
+DEFAULT_TEXTS = (
+    # 5 Small Scripts
+    "Hallo, willkommen im Studio! Heute testen wir eine klare, natürliche Stimme.",
+    "Dr. Müller kommt um zehn Uhr, und der Preis beträgt 1,85 Euro.",
+    "Können Sie mir bitte sagen, wann der nächste Zug nach München abfährt?",
+    "Das Wetter bleibt am Wochenende sonnig, bei milden 22 Grad.",
+    "Vielen Dank für Ihren Anruf, wir helfen Ihnen gerne sofort weiter.",
+    # 5 Medium Scripts
+    "Guten Tag! Mein Name ist Thomas, und ich wohne in Berlin. Jeden Morgen trinke ich einen heißen Kaffee, bevor ich mit der U-Bahn pünktlich ins Büro fahre.",
+    "Im Jahr 1980 wurden über 65.000 Wohnungen gefördert. Die aktuellen Messwerte zeigen eine Latenz von 240 Millisekunden, bei gleichzeitig sehr hoher Klangqualität.",
+    "In einem kleinen Dorf, umgeben von dichten Wäldern und sanften Bergen, lebte einst ein weiser Erzähler. Seine Geschichten brachten Menschen aus allen Richtungen zusammen.",
+    "Für das traditionelle Rezept benötigen wir 250 Gramm Mehl, drei frische Eier und eine Prise Salz. Danach rühren wir langsam warme Milch und geschmolzene Butter unter.",
+    "Die künstliche Intelligenz verändert die moderne Sprachverarbeitung grundlegend, weil neuronale Netze feinste Nuancen erlernen. Dadurch klingen Pausen, Betonung und Sprachmelodie deutlich natürlicher.",
+    # 5 Long Scripts
+    "Guten Tag! Mein Name ist Thomas, und ich wohne in Berlin. Jeden Tag stehe ich um sieben Uhr auf, trinke einen Kaffee und esse ein frisches Brötchen mit Käse zum Frühstück. Danach fahre ich mit der U-Bahn zur Arbeit, wo ich von acht bis siebzehn Uhr im Büro tätig bin. Am Abend koche ich gerne für meine Familie, oder lese in Ruhe ein spannendes Buch.",
+    "Am Samstagvormittag gehe ich besonders gerne auf den Hauptmarkt in Nürnberg, der für seine lebendige Atmosphäre und die Vielzahl an Angeboten bekannt ist. Dort gibt es unzählige Stände, die frisches Obst und Gemüse aus der Region anbieten, sowie eine breite Auswahl an Spezialitäten. Ich genieße es, durch die Gassen zu schlendern, die bunten Farben zu sehen und das Aroma der Gewürze wahrzunehmen.",
+    "Nach meinem Marktbesuch gönne ich mir meistens einen heißen Kaffee in einem kleinen, gemütlichen Café in der historischen Altstadt. Es ist der perfekte Ort, um vom hektischen Alltag abzuschalten, sich zu entspannen und ein gutes Buch zu lesen. Die Atmosphäre dort ist herzlich und einladend, und ich liebe es, die Zeit mit einer Tasse Kaffee und einer fesselnden Geschichte zu verbringen.",
+    "Am Nachmittag mache ich oft einen langen Spaziergang entlang der Pegnitz, dem malerischen Fluss, der ruhig durch die Stadt fließt. Die friedliche Umgebung und die sanften Geräusche des Wassers helfen mir, neue Energie zu tanken und den Kopf frei zu bekommen. Ich beobachte die Enten auf dem Wasser, lasse meine Gedanken schweifen und genieße die Schönheit der Natur mitten in der Stadt.",
+    "Eine überzeugende Sprachsynthese erfordert nicht nur eine exakte Aussprache einzelner Wörter, sondern auch ein natürliches Rhythmusgefühl über mehrere Absätze hinweg. Wenn ein Modell Kommas mit einer kurzen Atempause berücksichtigt und am Satzende sauber abschließt, entsteht ein harmonischer Hörfluss. So lassen sich selbst komplexe technische Berichte, Nachrichten oder literarische Texte angenehm und ermüdungsfrei anhören.",
+)
+DEFAULT_TEXT = DEFAULT_TEXTS[0]
 DEFAULTS = {
     "GENERATION_LANGUAGE": "German", "QWEN_SPEECH_RATE": "1.0",
     "COSY_SPEECH_RATE": "1.0", "XTTS_SPEECH_RATE": "1.0",
     "COMMA_PAUSE_MS": "120", "SENTENCE_PAUSE_MS": "260",
     "PARAGRAPH_PAUSE_MS": "450", "CONTINUATION_PAUSE_MS": "90",
-    "SPLIT_ON_COMMA": "0", "MAX_INTERNAL_PAUSE_MS": "650",
-    "QWEN_TEMPERATURE": "0.6", "QWEN_TOP_P": "0.85",
-    "QWEN_TOP_K": "30", "QWEN_SUBTALKER_TEMP": "0.6",
-    "QWEN_SUBTALKER_TOP_P": "0.85", "XTTS_TEMPERATURE": "0.75",
+    "SPLIT_ON_COMMA": "1", "MAX_INTERNAL_PAUSE_MS": "650",
+    "QWEN_TEMPERATURE": "0.9", "QWEN_TOP_P": "1.0",
+    "QWEN_TOP_K": "50", "QWEN_SUBTALKER_TEMP": "0.9",
+    "QWEN_SUBTALKER_TOP_P": "1.0", "XTTS_TEMPERATURE": "0.55",
     "XTTS_REPETITION_PENALTY": "10.0", "XTTS_SPEED": "1.0",
 }
 # These are rough capacity-planning starting points, NOT measured minima.
@@ -128,10 +148,11 @@ def run_worker(args) -> int:
     # model/device state contaminating the timing comparison.
     os.environ["MODEL_DEVICE"] = "cpu" if args.worker_device == "cpu" else "cuda:0"
     load_environment()
+    texts = args.texts if getattr(args, "texts", None) else [args.text]
     result = {"model": args.worker_model, "device": args.worker_device,
               "status": "error", "load_seconds": None, "warmup_seconds": None,
               "trials": [], "median_seconds": None, "median_rtf": None,
-              "peak_gpu_allocated_gb": None}
+              "metrics_summary": {}, "peak_gpu_allocated_gb": None}
     try:
         import statistics
         import torch
@@ -139,7 +160,8 @@ def run_worker(args) -> int:
         if args.worker_device == "gpu" and not torch.cuda.is_available():
             raise RuntimeError("No CUDA GPU available to this PyTorch environment")
         sys.path.insert(0, str(BACKEND))
-        from models import get_engine, generate_audio
+        from models import get_engine, generate_audio, get_timing
+        from evaluator import Evaluator
         reference = Path(args.reference)
         transcript_path = Path(args.transcript)
         if not reference.is_file() or not transcript_path.is_file():
@@ -150,29 +172,52 @@ def run_worker(args) -> int:
         def sync():
             if args.worker_device == "gpu":
                 torch.cuda.synchronize()
+        audio_dir = Path(args.audio_dir)
+        audio_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="tts-profile-") as td:
-            output = Path(td) / "generated.wav"
+            warmup_out = Path(td) / "warmup.wav"
             sync()
             started = time.perf_counter()
             get_engine(args.worker_model)
             sync()
             result["load_seconds"] = round(time.perf_counter() - started, 4)
             started = time.perf_counter()
-            generate_audio(args.worker_model, args.text, reference, transcript, output)
+            generate_audio(args.worker_model, texts[0], reference, transcript, warmup_out)
             sync()
             result["warmup_seconds"] = round(time.perf_counter() - started, 4)
-            for _ in range(args.repetitions):
-                sync()
-                started = time.perf_counter()
-                generate_audio(args.worker_model, args.text, reference, transcript, output)
-                sync()
-                elapsed = time.perf_counter() - started
-                duration = float(sf.info(output).duration)
-                result["trials"].append({
-                    "elapsed_seconds": round(elapsed, 4),
-                    "audio_seconds": round(duration, 4),
-                    "rtf": round(elapsed / duration, 4) if duration > 0 else None,
-                })
+            for text_idx, entry_text in enumerate(texts):
+                for rep in range(args.repetitions):
+                    output = audio_dir / f"{args.worker_model}-{args.worker_device}-text{text_idx}-rep{rep}.wav"
+                    sync()
+                    started = time.perf_counter()
+                    generate_audio(args.worker_model, entry_text, reference, transcript, output)
+                    sync()
+                    elapsed = time.perf_counter() - started
+                    duration = float(sf.info(output).duration)
+                    result["trials"].append({
+                        "text_index": text_idx,
+                        "text": entry_text,
+                        "repetition": rep,
+                        "audio_path": str(output),
+                        "elapsed_seconds": round(elapsed, 4),
+                        "audio_seconds": round(duration, 4),
+                        "rtf": round(elapsed / duration, 4) if duration > 0 else None,
+                        "first_audio_ms": get_timing(output, "first_audio_ms"),
+                    })
+        evaluator = Evaluator()
+        metric_buckets: dict[str, list[float]] = {}
+        for trial in result["trials"]:
+            measured = evaluator.evaluate(
+                trial["audio_path"], str(reference), trial["text"], trial["elapsed_seconds"],
+                ttft_ms=trial.get("first_audio_ms"),
+            )
+            trial["metrics"] = {k: round(float(v), 4) for k, v, _ in measured}
+            trial["metric_errors"] = dict(evaluator.errors)
+            for k, v in trial["metrics"].items():
+                metric_buckets.setdefault(k, []).append(v)
+        result["metrics_summary"] = {
+            k: round(statistics.median(vals), 4) for k, vals in metric_buckets.items() if vals
+        }
         result["median_seconds"] = round(statistics.median(
             t["elapsed_seconds"] for t in result["trials"]), 4)
         valid = [t["rtf"] for t in result["trials"] if t["rtf"] is not None]
@@ -215,9 +260,13 @@ def main() -> int:
     parser.add_argument("--devices", nargs="+", choices=("cpu", "gpu"), default=["cpu", "gpu"])
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--text", default=DEFAULT_TEXT)
+    parser.add_argument("--texts", nargs="+", default=list(DEFAULT_TEXTS),
+                        help="Multiple text entries to synthesize and evaluate")
+    parser.add_argument("--audio-dir", type=Path, default=BACKEND / "data/benchmarks/audio",
+                        help="Directory to store generated benchmark WAV files")
     parser.add_argument("--reference", default=str(BACKEND / "reference/reference.wav"))
     parser.add_argument("--transcript", default=str(BACKEND / "reference/reference.txt"))
-    parser.add_argument("--output", type=Path, default=ROOT / "system-profile.json")
+    parser.add_argument("--output", type=Path, default=ROOT / "system.json")
     # Internal worker flags: isolate models to compare fresh processes.
     parser.add_argument("--worker-model", choices=MODEL_IDS, help=argparse.SUPPRESS)
     parser.add_argument("--worker-device", choices=("cpu", "gpu"), help=argparse.SUPPRESS)
@@ -248,7 +297,9 @@ def main() -> int:
                                "--worker-model", model, "--worker-device", device,
                                "--worker-output", str(result_path), "--reference", args.reference,
                                "--transcript", args.transcript, "--text", args.text,
-                               "--repetitions", str(args.repetitions)]
+                               "--audio-dir", str(args.audio_dir),
+                               "--repetitions", str(args.repetitions),
+                               "--texts", *args.texts]
                     print(f"Benchmarking {model} on {device}...", file=sys.stderr, flush=True)
                     proc = subprocess.run(command, cwd=ROOT, check=False)
                     if result_path.is_file():
@@ -278,6 +329,9 @@ def main() -> int:
                 if gpu and cpu:
                     profile["comparison"][model] = {
                         "cpu_median_seconds": cpu, "gpu_median_seconds": gpu,
+                        "time_saved_seconds": round(cpu - gpu, 4),
+                        "cpu_median_rtf": rows["cpu"].get("median_rtf"),
+                        "gpu_median_rtf": rows["gpu"].get("median_rtf"),
                         "gpu_speedup": round(cpu / gpu, 2),
                         "meaning": "Greater than 1 means GPU inference was faster"}
             else:

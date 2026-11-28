@@ -173,6 +173,14 @@ aside {
   color: #0f172a;
 }
 
+.length-normalization {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  font-size: 12px;
+}
+
 .sidebar-note {
   margin-top: auto;
   font-size: 11px;

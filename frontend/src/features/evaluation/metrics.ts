@@ -149,5 +149,23 @@ export const METRIC_DEFS: MetricDef[] = [
         ? { status: 'good', text: 'OK' }
         : { status: 'warning', text: 'BAD' },
   },
+  {
+    key: 'prosody_similarity',
+    label: 'Pitch & Prosody Similarity',
+    benchmark: 'Exploratory score based on voiced frames',
+    category: 'Acoustic Quality',
+    higherIsBetter: true,
+    format: (value) => value.toFixed(3),
+    getHealth: () => ({ status: 'good', text: 'MEASURED' }),
+  },
+  {
+    key: 'loudness_diff_db',
+    label: 'Loudness Deviation (ΔdB)',
+    benchmark: 'Active-speech RMS difference from the reference',
+    category: 'Acoustic Quality',
+    higherIsBetter: false,
+    format: (value) => value.toFixed(2) + ' dB',
+    getHealth: () => ({ status: 'good', text: 'MEASURED' }),
+  },
 ];
 

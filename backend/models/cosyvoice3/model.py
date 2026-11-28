@@ -67,6 +67,9 @@ def _install_runtime_shims() -> None:
 def _is_valid_weights_dir(d: Path) -> bool:
     if not (d / "cosyvoice3.yaml").is_file():
         return False
+    required = ("llm.pt", "flow.pt", "hift.pt", "campplus.onnx", "speech_tokenizer_v3.onnx")
+    if not all((d / req).is_file() for req in required):
+        return False
     blank_en = d / "CosyVoice-BlankEN"
     if not blank_en.is_dir():
         return False
@@ -103,17 +106,15 @@ def _ensure_repo_and_weights() -> Path:
             sys.path.insert(0, path_str)
 
     env_weights = os.getenv("COSY_MODEL_DIR")
-    target_dir = Path(env_weights).resolve() if env_weights else WEIGHTS_DIR.resolve()
+    cache_base = Path(
+        os.getenv("VOICE_STUDIO_MODEL_CACHE", str(Path.home() / ".cache/voice-studio"))
+    ).expanduser()
+    cache_weights = (cache_base / "cosyvoice3").resolve()
+    target_dir = Path(env_weights).expanduser().resolve() if env_weights else cache_weights
 
-    if _is_valid_weights_dir(target_dir):
-        return target_dir
-
-    if (
-        WEIGHTS_DIR.exists()
-        and WEIGHTS_DIR.resolve() != target_dir
-        and _is_valid_weights_dir(WEIGHTS_DIR)
-    ):
-        return WEIGHTS_DIR.resolve()
+    for cand in (target_dir, cache_weights, WEIGHTS_DIR.resolve()):
+        if _is_valid_weights_dir(cand):
+            return cand
 
     external_weights = external_repo / "pretrained_models/Fun-CosyVoice3-0.5B"
     if _is_valid_weights_dir(external_weights):
@@ -219,13 +220,16 @@ def load():
     global _engine
     if _engine is not None:
         return _engine
+    from contextlib import nullcontext
     import torch
+    from models import select_device
     weights_dir = _ensure_repo_and_weights()
     _install_runtime_shims()
     _patch_transformers_compat()
     from cosyvoice.cli.cosyvoice import AutoModel
 
-    is_cuda = torch.cuda.is_available()
+    device = select_device("MODEL_DEVICE")
+    is_cuda = device.startswith("cuda") and torch.cuda.is_available()
     options = {"model_dir": str(weights_dir), "fp16": is_cuda}
     # These backends require separately installed compatible GPU dependencies
     # and artifacts. Do not silently download or enable them on ordinary hosts.
@@ -234,7 +238,28 @@ def load():
             if not is_cuda:
                 raise ValueError(f"{variable} requires CUDA")
             options[option] = True
-    _engine = AutoModel(**options)
+
+    orig_is_available = torch.cuda.is_available
+    if not is_cuda:
+        torch.cuda.is_available = lambda: False
+    try:
+        _engine = AutoModel(**options)
+    finally:
+        torch.cuda.is_available = orig_is_available
+
+    target_device = torch.device(device if is_cuda else "cpu")
+    if hasattr(_engine, "frontend"):
+        _engine.frontend.device = target_device
+    if hasattr(_engine, "model"):
+        _engine.model.device = target_device
+        _engine.model.fp16 = is_cuda
+        if not is_cuda:
+            _engine.model.llm_context = nullcontext()
+        for sub_name in ("llm", "flow", "hift"):
+            sub_mod = getattr(_engine.model, sub_name, None)
+            if sub_mod is not None and hasattr(sub_mod, "to"):
+                sub_mod.to(target_device)
+
     if hasattr(_engine, "frontend") and hasattr(_engine.frontend, "en_tn_model"):
         orig_norm = _engine.frontend.en_tn_model.normalize
 
@@ -252,11 +277,6 @@ def load():
     return _engine
 
 
-def _normalize_german_text(text: str) -> str:
-    """Preserve content; let the multilingual model pronounce numbers in context."""
-    return re.sub(r"\s+", " ", text).strip()
-
-
 def synthesize(
     text: str,
     reference: Path,
@@ -271,7 +291,7 @@ def synthesize(
         get_speech_rate,
     )
 
-    clean_transcript = _normalize_german_text(transcript)
+    clean_transcript = re.sub(r"\s+", " ", transcript).strip()
     if not clean_transcript:
         raise RuntimeError("CosyVoice 3 requires backend/reference/reference.txt")
     clean_text = text.strip()
