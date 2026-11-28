@@ -246,7 +246,7 @@ class Evaluator:
         # Non-streaming engines do not expose token latency. Only report an
         # observed completed-audio-chunk time when the adapter recorded one.
         from models import get_timing
-        first_audio = get_timing(output, "first_audio_ms")
+        first_audio = ttft_ms if ttft_ms is not None else get_timing(output, "first_audio_ms")
         if first_audio is not None:
             measures.append(("first_audio_ms", first_audio, "clock-first-audio-chunk"))
 
@@ -284,11 +284,11 @@ class Evaluator:
         if self.speaker:
             try:
                 import torch
-                import soundfile as sf
+                import soundfile
                 from scipy.signal import resample_poly
 
                 def embed(path):
-                    a, s = sf.read(path, always_2d=True)
+                    a, s = soundfile.read(path, always_2d=True)
                     a = a.mean(axis=1)
                     if s != 16000:
                         g = math.gcd(s, 16000)

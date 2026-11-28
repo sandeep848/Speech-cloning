@@ -1,5 +1,4 @@
 """Behavioral regressions for extracted security/database boundaries."""
-import sqlite3
 import sys
 import time
 from pathlib import Path

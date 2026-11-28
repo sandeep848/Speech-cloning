@@ -34,7 +34,7 @@ load_dotenv(Path(__file__).parent / ".env", override=False)
 
 import direct_inference
 from app.db.connection import connect
-from app.security.session import authenticated, session_signature, create_session, revoke_session
+from app.security.session import authenticated, create_session, revoke_session
 from app.config import validate_environment
 from app.security.rate_limit import RateLimiter
 from app.security.body_limit import BodyLimitMiddleware
@@ -482,7 +482,7 @@ def evaluate_job(job_id: str):
                 "UPDATE evaluation_runs SET status=?,error=?,updated=? WHERE job_id=?",
                 ("partial" if errors else "completed", None, time.time(), job_id),
             )
-    except Exception as exc:
+    except Exception:
         with db() as c:
             c.execute(
                 "INSERT INTO evaluation_runs VALUES (?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,error=excluded.error,updated=excluded.updated",
@@ -526,7 +526,7 @@ def schedule_evaluation(job_id: str, force: bool = False) -> str:
 def auto_evaluate(job_id):
     try:
         schedule_evaluation(job_id)
-    except Exception as exc:
+    except Exception:
         with db() as c:
             c.execute(
                 "INSERT OR REPLACE INTO evaluation_runs VALUES (?,?,?,?)",

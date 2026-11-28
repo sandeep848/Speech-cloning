@@ -44,12 +44,19 @@ async function fits(page, name) {
       const context=await browser.newContext({viewport:{width,height:844}, hasTouch:width<=1100, isMobile:width<=760});
       const page=await context.newPage();
       const errors=[];
+      const submissionKeys=[];
       page.on('pageerror', e=>errors.push(e.message));
       await page.route('**/api/**', async route=>{
         const path=new URL(route.request().url()).pathname;
         // Source modules such as /src/api/client.ts are not backend API calls.
         if (!path.startsWith('/api/')) return route.continue();
         if(path.includes('/audio')) return route.fulfill({contentType:'audio/wav',body:wav});
+        if (width === 1440 && path === '/api/generations' && route.request().method() === 'POST') {
+          submissionKeys.push(route.request().headers()['idempotency-key']);
+          if (submissionKeys.length === 1) {
+            return route.fulfill({ status: 503, json: { detail: 'Retry this generation' } });
+          }
+        }
         let body={};
         if(path==='/api/models') body=models;
         else if(path==='/api/reference-profile') body={reference:{id:'reference',filename:'reference.wav'}};
@@ -83,9 +90,16 @@ async function fits(page, name) {
       await page.getByRole('button',{name:'German',exact:true}).click();
       await page.getByText('German Reference Active',{exact:true}).waitFor();
       await page.getByRole('button',{name:'Generate Comparison',exact:true}).click();
+      if (width === 1440) {
+        await page.getByText(/Retry this generation/).waitFor();
+        await page.getByRole('button', { name: 'Generate Comparison', exact: true }).click();
+      }
       await page.locator('.voice-card:not(.reference) audio').first().waitFor();
       await fits(page,`${width}: populated comparison`);
       if (width === 1440) {
+        assert.equal(submissionKeys.length, 2);
+        assert.match(submissionKeys[0], /^[a-f0-9]{32}$/);
+        assert.equal(submissionKeys[0], submissionKeys[1]);
         const toggle = page.getByRole('checkbox', { name: 'Match playback lengths using silence' });
         const player = page.locator('.voice-card:not(.reference) audio').first();
         await toggle.check();

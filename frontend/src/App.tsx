@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { API, req, post } from './api/client';
 import { AudioPlayer } from './components/AudioPlayer';
@@ -25,10 +25,6 @@ function savedActive(): string[] {
 interface ReferenceInfo {
   id: string;
   filename: string;
-  transcript?: string;
-  duration_s?: number;
-  sample_rate?: number;
-  channels?: number;
 }
 
 
@@ -55,6 +51,8 @@ export default function App() {
   const [selectedMetricModel, setSelectedMetricModel] = useState<string>('all');
   const [normalizeLength, setNormalizeLength] = useState(false);
   const dragged = useRef('');
+  const restoreDraft = useRef(Boolean(batchId));
+  const pendingSubmission = useRef<{ payload: string; key: string } | null>(null);
   const [clock, setClock] = useState(Date.now());
 
   useEffect(() => {
@@ -113,7 +111,10 @@ export default function App() {
         const result = await req('/api/generations/' + batchId, { signal: controller.signal });
         if (cancelled) return;
         setJobs(result.jobs);
-        setText(result.text);
+        if (restoreDraft.current) {
+          restoreDraft.current = false;
+          setText(result.text);
+        }
         if (result.jobs.some((j: Job) => ['pending', 'running'].includes(j.status))) {
           timer = window.setTimeout(poll, 1500);
         }
@@ -169,18 +170,44 @@ export default function App() {
     };
   }, [tab, jobs, sessionVersion, busy]);
 
+  function editDraft(value: string) {
+    restoreDraft.current = false;
+    setText(value);
+  }
+
+  function changeLanguage(next: typeof language) {
+    if (next === language) return;
+    setReference(null);
+    setLanguage(next);
+  }
+
   async function generate() {
-    if (!text.trim() || !reference || !eligible.length) return;
+    if (busy || !text.trim() || !reference || !eligible.length) return;
+    const payload = JSON.stringify({ text, models: eligible, language });
+    if (pendingSubmission.current?.payload !== payload) {
+      const entropy = crypto.getRandomValues(new Uint8Array(16));
+      const key = Array.from(entropy, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      pendingSubmission.current = { payload, key };
+    }
     setSubmitting(true);
     setNotice('');
     try {
-      const result = await post('/api/generations', {
-        text,
-        models: eligible,
-        language,
+      const result = await req('/api/generations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': pendingSubmission.current.key,
+        },
+        body: payload,
       });
+      pendingSubmission.current = null;
+      restoreDraft.current = false;
       setJobs(result.jobs);
       setMetrics({});
+      setSelectedMetricModel('all');
+      setRevealed(false);
+      setRatingJob('');
+      setAgreement('');
       setBatchId(result.id);
       if (eligible.length !== active.length) {
         setNotice('Unavailable models were skipped. See configuration details.');
@@ -365,6 +392,8 @@ export default function App() {
   }
 
   const completedJobs = jobs.filter((j) => j.status === 'complete');
+  // Job IDs are random UUIDs. Sorting by ID keeps the blind order stable across polls.
+  const blindJobs = [...completedJobs].sort((left, right) => left.id.localeCompare(right.id));
   const canNormalizeLength =
     completedJobs.filter((job) => job.audio_url).length >= 2 &&
     jobs.every((job) => job.status !== 'pending' && job.status !== 'running');
@@ -457,17 +486,14 @@ export default function App() {
               <button
                 key={idx}
                 className="preset-btn"
-                onClick={() => { setText(p.text); setLibraryOpen(false); }}
+                onClick={() => { editDraft(p.text); setLibraryOpen(false); }}
                 title="Click to load preset text"
               >
-                <span className="preset-chip">SCRIPT</span> {p.name}
+                {p.name}
               </button>
             ))}
           </div>
 
-          <p className="sidebar-note">
-            Supports Qwen3-TTS, CosyVoice 3, and XTTS-v2 side-by-side with natural speech timing.
-          </p>
         </div>
       </aside>
 
@@ -494,14 +520,14 @@ export default function App() {
               <button
                 type="button"
                 className={`lang-btn ${language === 'German' ? 'active' : ''}`}
-                onClick={() => setLanguage('German')}
+                onClick={() => changeLanguage('German')}
               >
                 German
               </button>
               <button
                 type="button"
                 className={`lang-btn ${language === 'English' ? 'active' : ''}`}
-                onClick={() => setLanguage('English')}
+                onClick={() => changeLanguage('English')}
               >
                 English
               </button>
@@ -593,7 +619,7 @@ export default function App() {
                 <textarea
                   id="speech"
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => editDraft(e.target.value)}
                   maxLength={2500}
                   placeholder={
                     language === 'English'
@@ -956,8 +982,8 @@ export default function App() {
                 ) : (
                   <>
                     <div className="blind-grid">
-                      {completedJobs.map((j, idx) => {
-                        const letters = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'];
+                      {blindJobs.map((j, idx) => {
+                        const letters = ['Alpha', 'Beta', 'Gamma'];
                         const alias = `Voice ${letters[idx] || idx + 1}`;
                         const realName = models.find((m) => m.id === j.model_id)?.name || j.model_id;
                         return (
@@ -980,8 +1006,8 @@ export default function App() {
                           onChange={(e) => setRatingJob(e.target.value)}
                         >
                           <option value="">Select a generated voice</option>
-                          {completedJobs.map((j, idx) => {
-                            const letters = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'];
+                          {blindJobs.map((j, idx) => {
+                            const letters = ['Alpha', 'Beta', 'Gamma'];
                             const alias = `Voice ${letters[idx] || idx + 1}`;
                             const realName = models.find((m) => m.id === j.model_id)?.name || j.model_id;
                             return (

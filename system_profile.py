@@ -54,16 +54,15 @@ DEFAULT_TEXTS = (
     "Am Nachmittag mache ich oft einen langen Spaziergang entlang der Pegnitz, dem malerischen Fluss, der ruhig durch die Stadt fließt. Die friedliche Umgebung und die sanften Geräusche des Wassers helfen mir, neue Energie zu tanken und den Kopf frei zu bekommen. Ich beobachte die Enten auf dem Wasser, lasse meine Gedanken schweifen und genieße die Schönheit der Natur mitten in der Stadt.",
     "Eine überzeugende Sprachsynthese erfordert nicht nur eine exakte Aussprache einzelner Wörter, sondern auch ein natürliches Rhythmusgefühl über mehrere Absätze hinweg. Wenn ein Modell Kommas mit einer kurzen Atempause berücksichtigt und am Satzende sauber abschließt, entsteht ein harmonischer Hörfluss. So lassen sich selbst komplexe technische Berichte, Nachrichten oder literarische Texte angenehm und ermüdungsfrei anhören.",
 )
-DEFAULT_TEXT = DEFAULT_TEXTS[0]
 DEFAULTS = {
     "GENERATION_LANGUAGE": "German", "QWEN_SPEECH_RATE": "1.0",
     "COSY_SPEECH_RATE": "1.0", "XTTS_SPEECH_RATE": "1.0",
     "COMMA_PAUSE_MS": "120", "SENTENCE_PAUSE_MS": "260",
     "PARAGRAPH_PAUSE_MS": "450", "CONTINUATION_PAUSE_MS": "90",
-    "SPLIT_ON_COMMA": "1", "MAX_INTERNAL_PAUSE_MS": "650",
-    "QWEN_TEMPERATURE": "0.9", "QWEN_TOP_P": "1.0",
-    "QWEN_TOP_K": "50", "QWEN_SUBTALKER_TEMP": "0.9",
-    "QWEN_SUBTALKER_TOP_P": "1.0", "XTTS_TEMPERATURE": "0.55",
+    "SPLIT_ON_COMMA": "0", "MAX_INTERNAL_PAUSE_MS": "650",
+    "QWEN_TEMPERATURE": "0.75", "QWEN_TOP_P": "0.90",
+    "QWEN_TOP_K": "40", "QWEN_SUBTALKER_TEMP": "0.75",
+    "QWEN_SUBTALKER_TOP_P": "0.90", "XTTS_TEMPERATURE": "0.65",
     "XTTS_REPETITION_PENALTY": "10.0", "XTTS_SPEED": "1.0",
 }
 # These are rough capacity-planning starting points, NOT measured minima.
@@ -148,7 +147,7 @@ def run_worker(args) -> int:
     # model/device state contaminating the timing comparison.
     os.environ["MODEL_DEVICE"] = "cpu" if args.worker_device == "cpu" else "cuda:0"
     load_environment()
-    texts = args.texts if getattr(args, "texts", None) else [args.text]
+    texts = args.texts
     result = {"model": args.worker_model, "device": args.worker_device,
               "status": "error", "load_seconds": None, "warmup_seconds": None,
               "trials": [], "median_seconds": None, "median_rtf": None,
@@ -259,8 +258,9 @@ def main() -> int:
     parser.add_argument("--models", nargs="+", choices=MODEL_IDS, default=list(MODEL_IDS))
     parser.add_argument("--devices", nargs="+", choices=("cpu", "gpu"), default=["cpu", "gpu"])
     parser.add_argument("--repetitions", type=int, default=3)
-    parser.add_argument("--text", default=DEFAULT_TEXT)
-    parser.add_argument("--texts", nargs="+", default=list(DEFAULT_TEXTS),
+    scripts = parser.add_mutually_exclusive_group()
+    scripts.add_argument("--text", help="Benchmark a single script")
+    scripts.add_argument("--texts", nargs="+",
                         help="Multiple text entries to synthesize and evaluate")
     parser.add_argument("--audio-dir", type=Path, default=BACKEND / "data/benchmarks/audio",
                         help="Directory to store generated benchmark WAV files")
@@ -274,8 +274,9 @@ def main() -> int:
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be >= 1")
-    if not args.text.strip():
-        parser.error("--text must not be empty")
+    args.texts = args.texts or ([args.text] if args.text is not None else list(DEFAULT_TEXTS))
+    if any(not entry.strip() for entry in args.texts):
+        parser.error("Benchmark scripts must not be empty")
     if args.worker_model:
         if not args.worker_output or not args.worker_device:
             parser.error("Worker invocation is incomplete")
@@ -296,7 +297,7 @@ def main() -> int:
                     command = [sys.executable, str(Path(__file__).resolve()),
                                "--worker-model", model, "--worker-device", device,
                                "--worker-output", str(result_path), "--reference", args.reference,
-                               "--transcript", args.transcript, "--text", args.text,
+                               "--transcript", args.transcript,
                                "--audio-dir", str(args.audio_dir),
                                "--repetitions", str(args.repetitions),
                                "--texts", *args.texts]

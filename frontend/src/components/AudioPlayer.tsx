@@ -1,4 +1,3 @@
-import React from 'react';
 import { API } from '../api/client';
 
 export function AudioPlayer({ path, title }: { path: string; title?: string }) {
