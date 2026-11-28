@@ -15,18 +15,46 @@ _latent_cache: dict[tuple[str, float], tuple[object, object]] = {}
 def _configure_weights_dir() -> None:
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    tts_home = Path(os.getenv("TTS_HOME", str(WEIGHTS_DIR))).resolve()
+    cache_base = Path(
+        os.getenv("VOICE_STUDIO_MODEL_CACHE", str(Path.home() / ".cache/voice-studio"))
+    ).expanduser()
+    cache_tts = (cache_base / "tts").resolve()
+    default_tts_home = str(cache_tts if cache_base.is_dir() else WEIGHTS_DIR)
+    tts_home = Path(os.getenv("TTS_HOME", default_tts_home)).resolve()
+    hf_home = Path(os.getenv("HF_HOME", str(cache_base / "hf"))).resolve()
+    hf_snapshots = hf_home / "hub/models--tts-hub--XTTS-v2/snapshots"
+    hf_model = None
+    if hf_snapshots.is_dir():
+        snaps = sorted(
+            [p for p in hf_snapshots.iterdir() if (p / "model.pth").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if snaps:
+            hf_model = snaps[0]
     default_tts = (
         Path.home()
         / ".local/share/tts/tts_models--multilingual--multi-dataset--xtts_v2"
     )
+    cache_model = cache_tts / "tts/tts_models--multilingual--multi-dataset--xtts_v2"
     local_model = tts_home / "tts/tts_models--multilingual--multi-dataset--xtts_v2"
-    if not local_model.is_dir() and default_tts.is_dir():
-        local_model.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            local_model.symlink_to(default_tts, target_is_directory=True)
-        except OSError:
-            pass
+    if local_model.is_symlink() or local_model.is_dir():
+        if not (local_model / "model.pth").is_file():
+            try:
+                if local_model.is_symlink():
+                    local_model.unlink()
+            except OSError:
+                pass
+    for source_dir in (hf_model, cache_model, default_tts):
+        if source_dir is not None and not (local_model / "model.pth").is_file() and (source_dir / "model.pth").is_file():
+            local_model.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if local_model.is_symlink():
+                    local_model.unlink()
+                local_model.symlink_to(source_dir, target_is_directory=True)
+                break
+            except OSError:
+                pass
     tts_home.mkdir(parents=True, exist_ok=True)
     os.environ["TTS_HOME"] = str(tts_home)
 
@@ -43,6 +71,36 @@ def load():
     device = select_device("MODEL_DEVICE")
     _engine = TTS(model_name=MODEL_NAME).to(device)
     return _engine
+
+
+def _prepare_clause_text(text: str) -> str:
+    """Ensure clause chunks end with terminal punctuation so XTTS does not babble or repeat after commas."""
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return cleaned
+    cleaned = re.sub(r"[,;:]+([\"'”’»)]*)$", r".\1", cleaned)
+    if cleaned[-1] not in ".!?\"'”’»)":
+        cleaned += "."
+    return cleaned
+
+
+def _normalize_audio(samples):
+    """Normalize XTTS output loudness to match reference and sibling models (~-24 dBFS RMS)."""
+    import numpy as np
+
+    samples = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if not samples.size or not np.isfinite(samples).all():
+        return samples
+    target_rms = float(os.getenv("XTTS_TARGET_RMS", "0.06"))
+    max_peak = float(os.getenv("XTTS_MAX_PEAK", "0.85"))
+    active = samples[np.abs(samples) > 0.005]
+    rms = float(np.sqrt(np.mean((active if active.size else samples) ** 2)))
+    if rms > 1e-6 and target_rms > 0:
+        samples = samples * (target_rms / rms)
+    peak = float(np.max(np.abs(samples)))
+    if peak > max_peak > 0:
+        samples = samples * (max_peak / peak)
+    return samples.astype(np.float32)
 
 
 def synthesize(
@@ -90,20 +148,23 @@ def synthesize(
     speed_val = float(os.getenv("XTTS_SPEED", "1.00")) * get_speech_rate("xtts-v2")
     if not 0.5 <= speed_val <= 1.5:
         raise ValueError("Combined XTTS_SPEED and XTTS_SPEECH_RATE must be between 0.5 and 1.5")
-    temp_val = float(os.getenv("XTTS_TEMPERATURE", "0.75"))
+    temp_val = float(os.getenv("XTTS_TEMPERATURE", "0.55"))
     rep_val = float(os.getenv("XTTS_REPETITION_PENALTY", "10.0"))
+    top_k_val = int(os.getenv("XTTS_TOP_K", "40"))
+    top_p_val = float(os.getenv("XTTS_TOP_P", "0.80"))
 
     for sent in sents:
+        infer_text = _prepare_clause_text(sent)
         out = model.inference(
-            text=sent,
+            text=infer_text,
             language=lang,
             gpt_cond_latent=gpt_cond_latent,
             speaker_embedding=speaker_embedding,
             temperature=temp_val,
             length_penalty=1.0,
             repetition_penalty=rep_val,
-            top_k=50,
-            top_p=0.85,
+            top_k=top_k_val,
+            top_p=top_p_val,
             speed=speed_val,
             enable_text_splitting=False,
         )
@@ -117,4 +178,5 @@ def synthesize(
     samples = assemble_speech_waveform(wav_chunks, rate=rate, texts=sents,
             pauses_ms=[item.pause_after_ms for item in plan],
             speech_rate=1.0)
+    samples = _normalize_audio(samples)
     return samples, rate

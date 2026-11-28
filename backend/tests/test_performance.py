@@ -41,6 +41,7 @@ def mock_qwen(monkeypatch, device='cuda:0', prompt=True, bad_count=False, differ
 
 def test_qwen_first_phrase_stays_separate_and_remaining_phrases_batch(monkeypatch,tmp_path):
     calls,prompts=mock_qwen(monkeypatch)
+    monkeypatch.setenv('SPLIT_ON_COMMA','1')
     ref=tmp_path/'reference.wav';ref.touch()
     text='One, two. Three, four. Five.'
     samples,rate=qwen.synthesize(text,ref,'Reference transcript')
@@ -102,14 +103,17 @@ def test_evaluators_default_to_cpu_even_when_gpu_exists(monkeypatch):
 
 
 def test_benchmark_statistics_preserve_actual_values_and_missing_metrics():
-    from benchmark import metric_statistics
-    rows=[{'model':'qwen3','metrics':{'latency_s':value}} for value in [1,2,20]]
-    rows.append({'model':'qwen3','metrics':{'wer':.1}})
-    rows.append({'model':'xtts-v2','metrics':{'latency_s':.01}})
+    from benchmark import compare_cpu_gpu, metric_statistics
+    rows=[{'model':'qwen3','device':'cpu','elapsed':4.0,'metrics':{'latency_s':value,'rtf':2.0}} for value in [1,2,20]]
+    rows.append({'model':'qwen3','device':'gpu','elapsed':1.0,'metrics':{'wer':.1,'rtf':0.5}})
+    rows.append({'model':'xtts-v2','device':'gpu','elapsed':0.5,'metrics':{'latency_s':.01}})
     stats=metric_statistics(rows,'qwen3')
     assert stats['latency_s']=={'n':3,'median':2,'mean':23/3,'min':1,'max':20,'p95_nearest_rank':20}
     assert stats['wer']['n']==1 and stats['wer']['median']==.1
     assert 'scoreq' not in stats
+    cmp=compare_cpu_gpu(rows,['qwen3','xtts-v2'])
+    assert cmp['qwen3']['cpu_median_s']==4.0 and cmp['qwen3']['gpu_median_s']==1.0
+    assert cmp['qwen3']['speedup_x']==4.0 and cmp['qwen3']['time_saved_s']==3.0
 
 
 def test_reference_diagnostics_report_clipping_and_quiet_audio(tmp_path):

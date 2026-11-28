@@ -187,6 +187,34 @@ const METRIC_DEFS: MetricDef[] = [
         ? { status: 'good', text: 'OK' }
         : { status: 'warning', text: 'BAD' },
   },
+  {
+    key: 'prosody_similarity',
+    label: 'Pitch & Prosody Similarity',
+    benchmark: 'Good: > 0.80 | OK: 0.65–0.80 | Bad: < 0.65',
+    category: 'Acoustic Quality',
+    higherIsBetter: true,
+    format: (v) => v.toFixed(3),
+    getHealth: (v) =>
+      v >= 0.80
+        ? { status: 'excellent', text: 'GOOD' }
+        : v >= 0.65
+        ? { status: 'good', text: 'OK' }
+        : { status: 'warning', text: 'BAD' },
+  },
+  {
+    key: 'loudness_diff_db',
+    label: 'Loudness Deviation (ΔdB)',
+    benchmark: 'Good: < 1.50 dB | OK: 1.50–3.50 dB | Bad: > 3.50 dB',
+    category: 'Acoustic Quality',
+    higherIsBetter: false,
+    format: (v) => v.toFixed(2) + ' dB',
+    getHealth: (v) =>
+      v < 1.5
+        ? { status: 'excellent', text: 'GOOD' }
+        : v <= 3.5
+        ? { status: 'good', text: 'OK' }
+        : { status: 'warning', text: 'BAD' },
+  },
 ];
 
 const PRESET_SCRIPTS_DE = [
@@ -951,6 +979,32 @@ function App() {
                             }));
                             scores.sort((a, b) => a.val - b.val);
                             return scores[0]?.val < 100 ? `${scores[0].name} (${(scores[0].val * 100).toFixed(1)}%)` : 'Pending';
+                          })()}
+                        </strong>
+                      </div>
+                      <div className="comp-item">
+                        <span className="comp-badge">PROSODY &amp; PITCH</span>
+                        <strong>
+                          {(() => {
+                            const scores = completedJobs.map((j) => ({
+                              name: models.find((m) => m.id === j.model_id)?.name,
+                              val: getModelMetric(j.id, 'prosody_similarity') || 0,
+                            }));
+                            scores.sort((a, b) => b.val - a.val);
+                            return scores[0]?.val > 0 ? `${scores[0].name} (${scores[0].val.toFixed(3)})` : 'Pending';
+                          })()}
+                        </strong>
+                      </div>
+                      <div className="comp-item">
+                        <span className="comp-badge">LOUDNESS MATCH</span>
+                        <strong>
+                          {(() => {
+                            const scores = completedJobs.map((j) => ({
+                              name: models.find((m) => m.id === j.model_id)?.name,
+                              val: getModelMetric(j.id, 'loudness_diff_db') ?? 999,
+                            }));
+                            scores.sort((a, b) => a.val - b.val);
+                            return scores[0]?.val < 100 ? `${scores[0].name} (${scores[0].val.toFixed(2)} dB)` : 'Pending';
                           })()}
                         </strong>
                       </div>

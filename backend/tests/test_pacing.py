@@ -13,14 +13,14 @@ from models.pacing import get_speech_rate, plan_speech, slow_speech
 def test_distinct_comma_sentence_and_paragraph_pauses():
     plan = plan_speech('Hello, this is a sentence. Next sentence!\n\nNew paragraph, then goodbye.')
     assert [c.text for c in plan] == [
-        'Hello, this is a sentence.', 'Next sentence!', 'New paragraph, then goodbye.']
-    assert [c.pause_after_ms for c in plan] == [260, 450, 260]
+        'Hello,', 'this is a sentence.', 'Next sentence!', 'New paragraph,', 'then goodbye.']
+    assert [c.pause_after_ms for c in plan] == [120, 260, 450, 120, 260]
 
 
 def test_paragraph_break_after_unpunctuated_text_is_retained():
     plan = plan_speech('First paragraph\r\n\r\nSecond paragraph')
     assert [c.text for c in plan] == ['First paragraph', 'Second paragraph']
-    assert plan[0].pause_after_ms == 600
+    assert plan[0].pause_after_ms == 450
 
 
 def test_single_wrapped_line_does_not_create_paragraph_pause():
@@ -32,7 +32,7 @@ def test_numbers_titles_initials_and_quotes_are_preserved():
     text = 'Dr. A. Müller zahlt 1,85 Euro, bzw. 65.000 Euro. "Goodbye!"'
     plan = plan_speech(text)
     assert [c.text for c in plan] == [
-        'Dr. A. Müller zahlt 1,85 Euro, bzw. 65.000 Euro.', '"Goodbye!"']
+        'Dr. A. Müller zahlt 1,85 Euro,', 'bzw. 65.000 Euro.', '"Goodbye!"']
     assert ' '.join(c.text for c in plan) == text
 
 
@@ -41,7 +41,7 @@ def test_long_input_is_word_bounded_without_changing_content():
     plan = plan_speech(text)
     assert all(len(c.text) <= 220 for c in plan)
     assert ' '.join(c.text for c in plan) == ' '.join(text.split())
-    assert any(c.pause_after_ms == 600 for c in plan)
+    assert any(c.pause_after_ms == 450 for c in plan)
     with pytest.raises(ValueError):
         plan_speech('x' * 300)
 
@@ -51,7 +51,7 @@ def test_user_can_tune_pauses(monkeypatch):
     monkeypatch.setenv('SENTENCE_PAUSE_MS', '350')
     monkeypatch.setenv('PARAGRAPH_PAUSE_MS', '700')
     plan = plan_speech('Hi, there.\n\nNext. End.')
-    assert [c.pause_after_ms for c in plan] == [700, 350, 350]
+    assert [c.pause_after_ms for c in plan] == [180, 700, 350, 350]
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-1', '2000'])
@@ -112,11 +112,13 @@ def test_assembly_rejects_missing_text_chunk():
         assemble_speech_waveform([np.ones(100)], texts=['one', 'two'])
 
 
-def test_optional_legacy_comma_splitting(monkeypatch):
-    monkeypatch.setenv('SPLIT_ON_COMMA', '1')
-    assert [c.text for c in plan_speech('Hello, world.')] == ['Hello,', 'world.']
-
-
-def test_default_preserves_comma_prosody(monkeypatch):
-    monkeypatch.delenv('SPLIT_ON_COMMA', raising=False)
+def test_optional_disable_comma_splitting(monkeypatch):
+    monkeypatch.setenv('SPLIT_ON_COMMA', '0')
     assert [c.text for c in plan_speech('Hello, world.')] == ['Hello, world.']
+
+
+def test_default_splits_comma_with_pause(monkeypatch):
+    monkeypatch.delenv('SPLIT_ON_COMMA', raising=False)
+    plan = plan_speech('Hello, world.')
+    assert [c.text for c in plan] == ['Hello,', 'world.']
+    assert plan[0].pause_after_ms == 120

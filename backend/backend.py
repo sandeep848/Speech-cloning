@@ -50,6 +50,7 @@ LABELS = {"qwen3": "Qwen3-TTS", "cosyvoice3": "CosyVoice 3", "xtts-v2": "XTTS-v2
 POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="inference")
 EVAL_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation")
 MODEL_LOCKS = {model: asyncio.Lock() for model in MODEL_IDS}
+INFERENCE_LOCK = asyncio.Lock()
 MAX_PENDING = int(os.getenv("MAX_PENDING_JOBS", "12"))
 TASKS: dict[str, asyncio.Task] = {}
 
@@ -256,7 +257,7 @@ def health():
     return {
         "status": "ok",
         "inference": "direct-single-environment",
-        "execution": "parallel",
+        "execution": "parallel" if os.getenv("PARALLEL_INFERENCE", "0") == "1" else "sequential",
         "reference_configured": REFERENCE_AUDIO.is_file(),
     }
 
@@ -400,7 +401,7 @@ def update_job(job_id, status, output=None, error=None, runtime_seconds=None):
 
 
 def execute_worker(
-    job_id, model_id, text, reference_path, reference_text, language="German"
+    job_id, model_id, text, reference_path, reference_text, language="German", batch_id=""
 ):
     output = ROOT / "audio" / f"{job_id}.wav"
     try:
@@ -415,8 +416,25 @@ def execute_worker(
             _request_language.reset(token)
         t_elapsed = time.perf_counter() - t0
         with wave.open(str(output), "rb") as f:
-            if f.getnframes() == 0:
+            frames = f.getnframes()
+            if frames == 0:
                 raise RuntimeError("Model produced empty WAV")
+            duration_s = frames / f.getframerate()
+        from models import append_generation_timing_csv, get_timing
+        try:
+            append_generation_timing_csv(
+                model_id=model_id,
+                text=text,
+                audio_duration_s=duration_s,
+                generation_time_s=t_elapsed,
+                first_audio_ms=get_timing(output, "first_audio_ms"),
+                job_id=job_id,
+                batch_id=batch_id,
+                language=language,
+                csv_path=ROOT / "generation_timings.csv",
+            )
+        except OSError:
+            pass
         return str(output), t_elapsed
     except Exception:
         output.unlink(missing_ok=True)
@@ -519,8 +537,9 @@ def auto_evaluate(job_id):
             )
 
 
-async def run_job(job_id, model, text, path, reference_text, language="German"):
-    async with MODEL_LOCKS[model]:
+async def run_job(job_id, model, text, path, reference_text, language="German", batch_id=""):
+    lock = MODEL_LOCKS[model] if os.getenv("PARALLEL_INFERENCE", "0") == "1" else INFERENCE_LOCK
+    async with lock:
         update_job(job_id, "running")
         try:
             loop = asyncio.get_running_loop()
@@ -533,6 +552,7 @@ async def run_job(job_id, model, text, path, reference_text, language="German"):
                 path,
                 reference_text,
                 language,
+                batch_id,
             )
             update_job(job_id, "complete", output, runtime_seconds=runtime)
             if os.environ.get("AUTO_EVALUATE", "1") == "1":
@@ -619,12 +639,12 @@ async def generate(request: GenerateRequest):
                         request.text.strip(),
                         effective_transcript,
                         req_lang,
-                        "native-speed-batching-v3",
-                        os.getenv("MODEL_CACHE_VERSION", "6"),
+                        "native-speed-batching-v5",
+                        os.getenv("MODEL_CACHE_VERSION", "11"),
                         {key: value for key, value in os.environ.items()
                          if key.startswith(("QWEN_", "XTTS_", "COSY_"))
                          or key in ("MAX_INTERNAL_PAUSE_MS", "MODEL_DEVICE", "SPEECH_RATE",
-                                        "COMMA_PAUSE_MS", "SENTENCE_PAUSE_MS",
+                                        "COMMA_PAUSE_MS", "SENTENCE_PAUSE_MS", "SPLIT_ON_COMMA",
                                         "PARAGRAPH_PAUSE_MS", "CONTINUATION_PAUSE_MS")},
                         os.getenv("QWEN_MODEL", ""),
                         os.getenv("COSY_MODEL_DIR", ""),
@@ -669,6 +689,7 @@ async def generate(request: GenerateRequest):
                     ref["path"],
                     effective_transcript,
                     req_lang,
+                    batch_id,
                 )
             )
             TASKS[job_id] = task
@@ -980,6 +1001,27 @@ def export_batch(batch_id: str):
     )
 
 
+@app.get("/api/timings/csv")
+def export_timings_csv():
+    from models import TIMINGS_CSV_COLUMNS
+
+    csv_path = ROOT / "generation_timings.csv"
+    if not csv_path.is_file():
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(TIMINGS_CSV_COLUMNS)
+        return StreamingResponse(
+            io.BytesIO(out.getvalue().encode("utf-8")),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="generation_timings.csv"'},
+        )
+    return FileResponse(
+        csv_path,
+        media_type="text/csv",
+        filename="generation_timings.csv",
+    )
+
+
 def session_signature(stamp):
     return hmac.new(
         os.environ.get("API_TOKEN", "").encode(), stamp.encode(), hashlib.sha256
@@ -1009,13 +1051,13 @@ class Login(BaseModel):
 
 
 @app.post("/api/session")
-def login(body: Login):
+def login(body: Login, request: Request):
     token = os.getenv("API_TOKEN")
     if not token or not hmac.compare_digest(body.token, token):
         raise HTTPException(401, "Invalid access token")
     stamp = str(int(time.time()))
     response = JSONResponse({"authenticated": True})
-    secure_cookie = os.getenv("COOKIE_SECURE", "0") == "1"
+    secure_cookie = os.getenv("COOKIE_SECURE", "0") == "1" and request.url.scheme == "https"
     response.set_cookie(
         "studio_session",
         stamp + "." + session_signature(stamp),

@@ -12,6 +12,8 @@ backend_dir = Path(__file__).resolve().parents[1]
 project_root = Path(__file__).resolve().parents[2]
 os.environ["VOICE_STUDIO_DATA"] = tempfile.mkdtemp(prefix="studio-test-")
 os.environ["PRELOAD_MODELS"] = "0"
+os.environ["API_TOKEN"] = ""
+os.environ["CORS_ORIGINS"] = "http://localhost:5173,http://127.0.0.1:5173"
 sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(backend_dir))
 
@@ -167,6 +169,7 @@ def test_auth_cookie_audio_and_cors(monkeypatch):
 
 def test_parallel_models_and_cache(monkeypatch):
     monkeypatch.setenv("AUTO_EVALUATE", "0")
+    monkeypatch.setenv("PARALLEL_INFERENCE", "1")
     monkeypatch.setattr(
         direct_inference,
         "model_availability",
@@ -203,6 +206,9 @@ def test_parallel_models_and_cache(monkeypatch):
         cached = api.post("/api/generations", json=payload).json()
         assert all(j["cached"] for j in cached["jobs"])
         assert len(calls) == 3
+        csv_resp = api.get("/api/timings/csv")
+        assert csv_resp.status_code == 200
+        assert "generation_time_s" in csv_resp.text
 
 
 def test_missing_model_is_actionable(monkeypatch):

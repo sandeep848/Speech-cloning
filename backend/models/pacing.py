@@ -29,7 +29,7 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
     if max_chars < 20:
         raise ValueError("max_chars must be at least 20")
     comma = _pause("COMMA_PAUSE_MS", 120)
-    split_commas = os.getenv("SPLIT_ON_COMMA", "0").lower() in ("1", "true", "yes")
+    split_commas = os.getenv("SPLIT_ON_COMMA", "1").lower() in ("1", "true", "yes")
     sentence = _pause("SENTENCE_PAUSE_MS", 260)
     paragraph = _pause("PARAGRAPH_PAUSE_MS", 450)
     continuation = _pause("CONTINUATION_PAUSE_MS", 90)

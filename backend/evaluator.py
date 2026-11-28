@@ -10,6 +10,87 @@ from pathlib import Path
 EVAL_MODELS_DIR = Path(__file__).resolve().parent / "models" / "evaluators"
 
 
+def _prosody_and_loudness_metrics(output: str, reference: str) -> list[tuple[str, float, str]]:
+    """Compute non-redundant comparison metrics: Pitch & Prosody Similarity and Loudness Deviation (dB)."""
+    import numpy as np
+    import soundfile as sf
+
+    out_wav, out_sr = sf.read(output, dtype="float32", always_2d=True)
+    ref_wav, ref_sr = sf.read(reference, dtype="float32", always_2d=True)
+    out_mono = out_wav.mean(axis=1)
+    ref_mono = ref_wav.mean(axis=1)
+    if not out_mono.size or not ref_mono.size:
+        return []
+
+    def _active_dbfs(sig):
+        active = sig[np.abs(sig) > 0.005]
+        pool = active if active.size else sig
+        rms = float(np.sqrt(np.mean(pool ** 2)))
+        return 20.0 * math.log10(max(rms, 1e-7)), rms
+
+    out_dbfs, out_rms = _active_dbfs(out_mono)
+    ref_dbfs, ref_rms = _active_dbfs(ref_mono)
+    loudness_diff_db = float(round(abs(out_dbfs - ref_dbfs), 3))
+
+    def _pitch_and_energy_stats(sig, sr):
+        win = max(1, int(sr * 0.03))
+        hop = max(1, int(sr * 0.015))
+        if len(sig) < win:
+            return None
+        min_lag = max(1, int(sr / 400.0))
+        max_lag = min(win - 1, int(sr / 75.0))
+        if max_lag <= min_lag:
+            return None
+        f0s = []
+        energies = []
+        sig_rms = float(np.sqrt(np.mean(sig ** 2)))
+        thresh = max(1e-4, sig_rms * 0.15)
+        for start in range(0, len(sig) - win + 1, hop):
+            frame = sig[start : start + win]
+            f_rms = float(np.sqrt(np.mean(frame ** 2)))
+            if f_rms < thresh:
+                continue
+            energies.append(f_rms)
+            centered = frame - float(np.mean(frame))
+            denom = float(np.sum(centered * centered))
+            if denom <= 1e-9:
+                continue
+            ac = np.correlate(centered, centered, mode="full")[win - 1 :]
+            search = ac[min_lag : max_lag + 1]
+            if not search.size:
+                continue
+            best_idx = int(np.argmax(search))
+            peak_corr = float(search[best_idx]) / denom
+            if peak_corr >= 0.25:
+                lag = min_lag + best_idx
+                f0s.append(float(sr) / lag)
+        if not f0s:
+            return None
+        f0_arr = np.asarray(f0s, dtype=np.float64)
+        e_arr = np.asarray(energies, dtype=np.float64)
+        f0_med = float(np.median(f0_arr))
+        f0_cv = float(np.std(f0_arr) / max(float(np.mean(f0_arr)), 1.0))
+        e_cv = float(np.std(e_arr) / max(float(np.mean(e_arr)), 1e-6))
+        return f0_med, f0_cv, e_cv
+
+    out_stats = _pitch_and_energy_stats(out_mono, out_sr)
+    ref_stats = _pitch_and_energy_stats(ref_mono, ref_sr)
+    if out_stats is not None and ref_stats is not None:
+        out_f0, out_f0_cv, out_e_cv = out_stats
+        ref_f0, ref_f0_cv, ref_e_cv = ref_stats
+        reg_sim = math.exp(-abs(out_f0 - ref_f0) / max(ref_f0, 100.0))
+        mod_sim = math.exp(-abs(out_f0_cv - ref_f0_cv) / 0.25)
+        dyn_sim = math.exp(-abs(out_e_cv - ref_e_cv) / 0.50)
+        prosody_sim = float(round(0.45 * reg_sim + 0.35 * mod_sim + 0.20 * dyn_sim, 3))
+    else:
+        prosody_sim = 1.0 if abs(out_rms - ref_rms) < 1e-6 else 0.0
+
+    return [
+        ("prosody_similarity", prosody_sim, "f0-autocorr+energy-dynamics"),
+        ("loudness_diff_db", loudness_diff_db, "active-rms-dbfs"),
+    ]
+
+
 class Evaluator:
     def __init__(self):
         self.asr = None
@@ -153,6 +234,11 @@ class Evaluator:
             measures.append(("rtf", elapsed / duration, "clock"))
             if elapsed > 0:
                 measures.append(("rtfx", duration / elapsed, "clock"))
+
+        try:
+            measures.extend(_prosody_and_loudness_metrics(output, reference))
+        except Exception:
+            pass
 
         # Non-streaming engines do not expose token latency. Only report an
         # observed completed-audio-chunk time when the adapter recorded one.

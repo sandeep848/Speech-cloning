@@ -1,0 +1,91 @@
+{
+  "collected_at": "2026-11-28T16:02:15+0100",
+  "hardware": {
+    "os": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+    "architecture": "x86_64",
+    "python": "3.13.9",
+    "executable": "/home/utn/uzis83et/.local/bin/python",
+    "logical_cpu_threads": 24,
+    "cpu": "x86_64",
+    "ram_gb": 30.23,
+    "disk_free_gb": 2978.71,
+    "torch": "2.13.0+cu130",
+    "cuda_available": true,
+    "gpus": [
+      {
+        "index": 0,
+        "name": "NVIDIA RTX 4000 Ada Generation",
+        "vram_gb": 19.54,
+        "capability": [
+          8,
+          9
+        ]
+      }
+    ],
+    "notes": [],
+    "physical_cpu_cores": 12,
+    "torch_cuda_build": "13.0"
+  },
+  "packages": {
+    "torch": "2.13.0",
+    "torchaudio": "2.11.0",
+    "qwen-tts": "0.1.1",
+    "coqui-tts": "0.28.0",
+    "librosa": "0.11.0",
+    "soundfile": "0.13.1",
+    "transformers": "4.57.3",
+    "numpy": "2.3.5"
+  },
+  "active_configuration": {
+    "GENERATION_LANGUAGE": "German",
+    "MODEL_DEVICE": "(unset; auto/default)",
+    "QWEN_MODEL": "(unset; auto/default)",
+    "QWEN_MODEL_DIR": "/var/tmp/voice-studio-models/qwen3",
+    "QWEN_TEMPERATURE": "0.9",
+    "QWEN_TOP_P": "1.0",
+    "QWEN_TOP_K": "50",
+    "QWEN_SUBTALKER_TEMP": "0.9",
+    "QWEN_SUBTALKER_TOP_P": "1.0",
+    "QWEN_SPEECH_RATE": "1.0",
+    "QWEN_BATCH_SIZE": "(unset; auto/default)",
+    "COSY_MODEL_DIR": "/var/tmp/voice-studio-models/cosyvoice3",
+    "COSY_HF_REPO": "(unset; auto/default)",
+    "COSY_SPEECH_RATE": "1.0",
+    "XTTS_MODEL": "(unset; auto/default)",
+    "XTTS_SPEECH_RATE": "1.0",
+    "XTTS_TEMPERATURE": "0.55",
+    "XTTS_REPETITION_PENALTY": "10.0",
+    "XTTS_SPEED": "1.0",
+    "SPEECH_RATE": "(unset; auto/default)",
+    "COMMA_PAUSE_MS": "120",
+    "SENTENCE_PAUSE_MS": "260",
+    "PARAGRAPH_PAUSE_MS": "450",
+    "CONTINUATION_PAUSE_MS": "90",
+    "SPLIT_ON_COMMA": "1",
+    "MAX_INTERNAL_PAUSE_MS": "650",
+    "QWEN_ATTN_IMPLEMENTATION": "(unset; auto/default)",
+    "HF_HOME": "/var/tmp/voice-studio-models/hf",
+    "TTS_HOME": "/var/tmp/voice-studio-models/tts"
+  },
+  "configuration_sources": "Shell environment overrides backend/.env; missing entries show known code defaults or auto/default.",
+  "planning_guidance_not_verified_minima": {
+    "qwen3": {
+      "gpu_vram_gb": "8-12+ (1.7B model)",
+      "system_ram_gb": "16-32+",
+      "cpu": "possible but potentially slow"
+    },
+    "cosyvoice3": {
+      "gpu_vram_gb": "6-12+ (depends on precision/backend)",
+      "system_ram_gb": "16-32+",
+      "cpu": "possible; validate dependencies"
+    },
+    "xtts-v2": {
+      "gpu_vram_gb": "4-8+",
+      "system_ram_gb": "8-16+",
+      "cpu": "possible but potentially slow"
+    }
+  },
+  "requirements_note": "Model weight size, precision, sentence length, and runtime versions change RAM/VRAM usage. Test on target hardware.",
+  "benchmarks": [],
+  "comparison": {}
+}
