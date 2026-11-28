@@ -134,6 +134,7 @@ def main() -> int:
     os.environ.setdefault("QWEN_MODEL_DIR", str(local_storage_base / "qwen3"))
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    os.environ.setdefault("XTTS_SPEED", "0.95")
     os.environ.setdefault("GENERATION_LANGUAGE", "German")
     os.environ.setdefault("ENABLE_WHISPER", "1")
     os.environ.setdefault("ENABLE_ECAPA", "1")

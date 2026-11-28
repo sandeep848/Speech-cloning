@@ -169,13 +169,13 @@ def synthesize(
         if not 1 <= batch_size <= 8:
             raise ValueError("QWEN_BATCH_SIZE must be between 1 and 8")
         gen_kwargs = {
-            "temperature": float(os.getenv("QWEN_TEMPERATURE", "0.9")),
-            "top_p": float(os.getenv("QWEN_TOP_P", "1.0")),
-            "top_k": int(os.getenv("QWEN_TOP_K", "50")),
-            "repetition_penalty": float(os.getenv("QWEN_REPETITION_PENALTY", "1.05")),
-            "subtalker_temperature": float(os.getenv("QWEN_SUBTALKER_TEMP", "0.9")),
-            "subtalker_top_p": float(os.getenv("QWEN_SUBTALKER_TOP_P", "1.0")),
-            "subtalker_top_k": int(os.getenv("QWEN_SUBTALKER_TOP_K", "50")),
+            "temperature": float(os.getenv("QWEN_TEMPERATURE", "0.75")),
+            "top_p": float(os.getenv("QWEN_TOP_P", "0.90")),
+            "top_k": int(os.getenv("QWEN_TOP_K", "40")),
+            "repetition_penalty": float(os.getenv("QWEN_REPETITION_PENALTY", "1.08")),
+            "subtalker_temperature": float(os.getenv("QWEN_SUBTALKER_TEMP", "0.75")),
+            "subtalker_top_p": float(os.getenv("QWEN_SUBTALKER_TOP_P", "0.90")),
+            "subtalker_top_k": int(os.getenv("QWEN_SUBTALKER_TOP_K", "40")),
         }
         non_streaming = os.getenv("QWEN_NON_STREAMING_MODE", "0").lower() in ("1", "true", "yes")
         groups = deque([chunks[:1]] + [chunks[i:i + batch_size] for i in range(1, len(chunks), batch_size)])
@@ -229,4 +229,21 @@ def synthesize(
         samples = assemble_speech_waveform(wav_parts, rate=rate, texts=chunks,
             pauses_ms=[item.pause_after_ms for item in plan],
             speech_rate=get_speech_rate("qwen3"))
+        try:
+            import soundfile as sf
+            ref_wav, _ = sf.read(ref_str, dtype="float32", always_2d=True)
+            ref_mono = ref_wav.mean(axis=1)
+            ref_act = ref_mono[np.abs(ref_mono) > 0.005]
+            target_rms = float(np.sqrt(np.mean((ref_act if ref_act.size else ref_mono) ** 2)))
+        except Exception:
+            target_rms = 0.0
+        if target_rms > 1e-4 and samples.size:
+            act = samples[np.abs(samples) > 0.005]
+            cur_rms = float(np.sqrt(np.mean((act if act.size else samples) ** 2)))
+            if cur_rms > 1e-6:
+                samples = samples * (target_rms / cur_rms)
+                peak = float(np.max(np.abs(samples)))
+                if peak > 0.92:
+                    samples = samples * (0.92 / peak)
+                samples = samples.astype(np.float32)
         return samples, int(rate)

@@ -29,7 +29,7 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
     if max_chars < 20:
         raise ValueError("max_chars must be at least 20")
     comma = _pause("COMMA_PAUSE_MS", 120)
-    split_commas = os.getenv("SPLIT_ON_COMMA", "1").lower() in ("1", "true", "yes")
+    split_commas = os.getenv("SPLIT_ON_COMMA", "0").lower() in ("1", "true", "yes")
     sentence = _pause("SENTENCE_PAUSE_MS", 260)
     paragraph = _pause("PARAGRAPH_PAUSE_MS", 450)
     continuation = _pause("CONTINUATION_PAUSE_MS", 90)
@@ -63,6 +63,11 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
             phrase = content[start:end].strip()
             start = end
             while len(phrase) > max_chars:
+                comma_cut = phrase.rfind(", ", max_chars // 3, max_chars + 1)
+                if comma_cut > 0:
+                    result.append(SpeechChunk(phrase[: comma_cut + 1].strip(), comma))
+                    phrase = phrase[comma_cut + 1 :].strip()
+                    continue
                 cut = phrase.rfind(" ", 0, max_chars + 1)
                 if cut <= 0:
                     raise ValueError("A speech token exceeds the model context limit")

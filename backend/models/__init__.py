@@ -229,6 +229,84 @@ def _edge_silence_samples(samples, rate: int) -> tuple[int, int]:
     return int(active[0]) * win, max(0, samples.size - int(active[-1] + 1) * win)
 
 
+def _enhance_internal_comma_pauses(samples, text: str, rate: int):
+    """Gently widen natural inter-clause energy valleys at commas without splitting TTS inference."""
+    import re
+    import numpy as np
+
+    if not text:
+        return samples
+    # Count non-decimal commas inside the phrase (excluding trailing punctuation).
+    core_text = text.strip()[:-1] if text.strip() else ""
+    n_commas = len(re.findall(r"(?<!\d),(?=\s)", core_text))
+    if n_commas <= 0 or samples.size < int(rate * 1.2):
+        return samples
+    target_ms = float(os.getenv("COMMA_PAUSE_MS", "120"))
+    if target_ms <= 0:
+        return samples
+
+    win = max(1, int(rate * 0.01))
+    n_wins = samples.size // win
+    if n_wins < 30:
+        return samples
+    rms = np.sqrt(np.mean(samples[: n_wins * win].reshape(n_wins, win) ** 2, axis=1))
+    med_rms = float(np.median(rms))
+    if med_rms <= 1e-5:
+        return samples
+    valley_thresh = med_rms * 0.15
+    margin_wins = max(15, int(0.12 * n_wins))
+    min_sep_wins = max(35, int(0.45 * rate / win))
+
+    candidates = [
+        idx for idx in range(margin_wins, n_wins - margin_wins)
+        if rms[idx] < valley_thresh and rms[idx] <= rms[idx - 1] and rms[idx] <= rms[idx + 1]
+    ]
+    if not candidates:
+        return samples
+    candidates.sort(key=lambda idx: float(rms[idx]))
+    selected = []
+    for idx in candidates:
+        if all(abs(idx - s) >= min_sep_wins for s in selected):
+            selected.append(idx)
+            if len(selected) >= n_commas:
+                break
+    if not selected:
+        return samples
+    selected.sort()
+
+    target_wins = max(1, int((target_ms / 1000.0) * rate / win))
+    parts = []
+    cursor = 0
+    for idx in selected:
+        low_l = idx
+        while low_l > 0 and rms[low_l - 1] < valley_thresh:
+            low_l -= 1
+        low_r = idx
+        while low_r + 1 < n_wins and rms[low_r + 1] < valley_thresh:
+            low_r += 1
+        existing_wins = low_r - low_l + 1
+        needed_wins = min(6, max(0, target_wins - existing_wins))
+        if needed_wins <= 0:
+            continue
+        center_start = idx * win
+        center_end = min(samples.size, (idx + 1) * win)
+        segment = samples[center_start:center_end]
+        split_at = center_start + (int(np.argmin(np.abs(segment))) if segment.size else 0)
+        pad_len = needed_wins * win
+        fill_level = min(1e-5, float(rms[idx]) * 0.25)
+        pad = np.zeros(pad_len, dtype=np.float32)
+        if fill_level > 0:
+            t = np.arange(pad_len, dtype=np.float32)
+            pad = (fill_level * np.sin(2.0 * np.pi * 60.0 * t / rate)).astype(np.float32)
+        parts.append(samples[cursor:split_at])
+        parts.append(pad)
+        cursor = split_at
+    if not parts:
+        return samples
+    parts.append(samples[cursor:])
+    return np.concatenate(parts)
+
+
 def assemble_speech_waveform(chunks: list, target_samples=None, rate: int = 24000,
                              texts: list[str] | None = None,
                              pauses_ms: list[float] | None = None,
@@ -245,6 +323,8 @@ def assemble_speech_waveform(chunks: list, target_samples=None, rate: int = 2400
     previous_tail = 0
     for i, chunk in enumerate(chunks):
         clean = cap_long_pauses(trim_speech_silence(chunk, rate), rate)
+        if texts is not None and i < len(texts):
+            clean = _enhance_internal_comma_pauses(clean, texts[i], rate)
         head, tail = _edge_silence_samples(clean, rate)
         if speech_rate != 1.0:
             # Keep edge margins out of the vocoder: stretching quiet margins can

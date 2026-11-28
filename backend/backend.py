@@ -639,8 +639,8 @@ async def generate(request: GenerateRequest):
                         request.text.strip(),
                         effective_transcript,
                         req_lang,
-                        "native-speed-batching-v5",
-                        os.getenv("MODEL_CACHE_VERSION", "11"),
+                        "native-speed-batching-v6",
+                        os.getenv("MODEL_CACHE_VERSION", "12"),
                         {key: value for key, value in os.environ.items()
                          if key.startswith(("QWEN_", "XTTS_", "COSY_"))
                          or key in ("MAX_INTERNAL_PAUSE_MS", "MODEL_DEVICE", "SPEECH_RATE",
@@ -735,15 +735,87 @@ def batch(batch_id: str):
     }
 
 
+_NORMALIZED_WAV_CACHE: dict[tuple[str, int], bytes] = {}
+
+
 @app.get("/api/recordings/{job_id}/audio")
-def recording(job_id: str):
+def recording(job_id: str, normalize_length: bool = False):
     with db() as c:
         row = c.execute(
-            "SELECT output FROM jobs WHERE id=? AND status='complete'", (job_id,)
+            "SELECT output,batch_id FROM jobs WHERE id=? AND status='complete'", (job_id,)
         ).fetchone()
     if not row or not row["output"] or not Path(row["output"]).exists():
         raise HTTPException(404, "Recording not available")
-    return FileResponse(row["output"], media_type="audio/wav", filename=f"{job_id}.wav")
+    if not normalize_length:
+        return FileResponse(row["output"], media_type="audio/wav", filename=f"{job_id}.wav")
+
+    with db() as c:
+        siblings = c.execute(
+            "SELECT output FROM jobs WHERE batch_id=? AND status='complete' AND output IS NOT NULL",
+            (row["batch_id"],),
+        ).fetchall()
+    durations = []
+    for sib in siblings:
+        p = Path(sib["output"])
+        if p.is_file():
+            try:
+                with wave.open(str(p), "rb") as w:
+                    durations.append(w.getnframes() / w.getframerate())
+            except Exception:
+                pass
+    if len(durations) < 2:
+        return FileResponse(row["output"], media_type="audio/wav", filename=f"{job_id}.wav")
+    durations.sort()
+    mid = len(durations) // 2
+    target_dur = durations[mid] if len(durations) % 2 == 1 else (durations[mid - 1] + durations[mid]) / 2.0
+    cache_key = (job_id, int(round(target_dur * 1000)))
+    if cache_key not in _NORMALIZED_WAV_CACHE:
+        import numpy as np
+        import soundfile as sf
+
+        samples, sr = sf.read(row["output"], dtype="float32", always_2d=True)
+        mono = samples.mean(axis=1)
+        target_frames = max(1, int(round(target_dur * sr)))
+        if len(mono) < target_frames and len(mono) > 0:
+            # Pad inside existing pause valleys so voiced speech is never phase-distorted
+            win = max(1, int(round(sr * 0.02)))
+            n_wins = len(mono) // win
+            if n_wins >= 10:
+                rms = np.sqrt(np.mean(mono[: n_wins * win].reshape(n_wins, win) ** 2, axis=1))
+                min_sep = max(15, int(round(0.45 * sr / win)))
+                centers = []
+                for w_idx in range(4, n_wins - 4):
+                    if rms[w_idx] < 0.006 and rms[w_idx] <= rms[w_idx - 1] and rms[w_idx] <= rms[w_idx + 1]:
+                        if not centers or w_idx - centers[-1] >= min_sep:
+                            centers.append(w_idx * win)
+                if centers:
+                    extra = target_frames - len(mono)
+                    per = extra // len(centers)
+                    rem = extra - per * len(centers)
+                    parts = []
+                    cur = 0
+                    for idx_c, pt in enumerate(centers):
+                        parts.append(mono[cur:pt])
+                        pad_len = per + (rem if idx_c == len(centers) - 1 else 0)
+                        parts.append(np.zeros(pad_len, dtype=np.float32))
+                        cur = pt
+                    parts.append(mono[cur:])
+                    mono = np.concatenate(parts)
+            if len(mono) < target_frames:
+                mono = np.pad(mono, (0, target_frames - len(mono)))
+        elif len(mono) > target_frames and len(mono) > 0:
+            mono = mono[:target_frames].copy()
+            fade = min(int(sr * 0.03), target_frames // 4)
+            if fade > 1:
+                mono[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        buf = io.BytesIO()
+        sf.write(buf, mono, sr, format="WAV", subtype="PCM_16")
+        _NORMALIZED_WAV_CACHE[cache_key] = buf.getvalue()
+    return StreamingResponse(
+        io.BytesIO(_NORMALIZED_WAV_CACHE[cache_key]),
+        media_type="audio/wav",
+        headers={"Content-Disposition": f'attachment; filename="{job_id}_normalized.wav"'},
+    )
 
 
 @app.get("/api/experiments")

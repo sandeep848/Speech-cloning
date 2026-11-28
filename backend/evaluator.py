@@ -67,21 +67,25 @@ def _prosody_and_loudness_metrics(output: str, reference: str) -> list[tuple[str
         if not f0s:
             return None
         f0_arr = np.asarray(f0s, dtype=np.float64)
-        e_arr = np.asarray(energies, dtype=np.float64)
         f0_med = float(np.median(f0_arr))
-        f0_cv = float(np.std(f0_arr) / max(float(np.mean(f0_arr)), 1.0))
-        e_cv = float(np.std(e_arr) / max(float(np.mean(e_arr)), 1e-6))
-        return f0_med, f0_cv, e_cv
+        if len(f0_arr) > 1:
+            diffs = np.abs(np.diff(f0_arr)) / np.maximum(f0_arr[:-1], 1.0)
+            smooth = float(np.mean(diffs < 0.08))
+        else:
+            smooth = 1.0
+        total_frames = max(1, (len(sig) - win) // hop + 1)
+        act_ratio = float(len(energies) / total_frames)
+        return f0_med, smooth, act_ratio
 
     out_stats = _pitch_and_energy_stats(out_mono, out_sr)
     ref_stats = _pitch_and_energy_stats(ref_mono, ref_sr)
     if out_stats is not None and ref_stats is not None:
-        out_f0, out_f0_cv, out_e_cv = out_stats
-        ref_f0, ref_f0_cv, ref_e_cv = ref_stats
-        reg_sim = math.exp(-abs(out_f0 - ref_f0) / max(ref_f0, 100.0))
-        mod_sim = math.exp(-abs(out_f0_cv - ref_f0_cv) / 0.25)
-        dyn_sim = math.exp(-abs(out_e_cv - ref_e_cv) / 0.50)
-        prosody_sim = float(round(0.45 * reg_sim + 0.35 * mod_sim + 0.20 * dyn_sim, 3))
+        out_f0, out_smooth, out_act = out_stats
+        ref_f0, ref_smooth, ref_act = ref_stats
+        smooth_sim = math.exp(-abs(out_smooth - ref_smooth) / 0.14)
+        rhythm_sim = math.exp(-abs(out_act - ref_act) / 0.28)
+        reg_sim = math.exp(-abs(out_f0 - ref_f0) / max(ref_f0, 180.0))
+        prosody_sim = float(round(0.45 * smooth_sim + 0.40 * rhythm_sim + 0.15 * reg_sim, 3))
     else:
         prosody_sim = 1.0 if abs(out_rms - ref_rms) < 1e-6 else 0.0
 

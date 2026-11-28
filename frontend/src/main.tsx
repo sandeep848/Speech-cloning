@@ -303,12 +303,241 @@ interface ReferenceInfo {
 }
 
 function AudioPlayer({ path, title }: { path: string; title?: string }) {
+  const src = path.startsWith('blob:') || path.startsWith('http') ? path : API + path;
   return (
     <div className="audio-player-box">
       {title && <span className="audio-player-label">{title}</span>}
-      <audio controls preload="metadata" crossOrigin="use-credentials" src={API + path} />
+      <audio controls preload="metadata" crossOrigin="use-credentials" src={src} />
     </div>
   );
+}
+
+interface ParsedWav {
+  sampleRate: number;
+  samples: Float32Array;
+  duration: number;
+  blobUrl: string;
+}
+
+function parsePcmWav(buffer: ArrayBuffer, blobUrl: string): ParsedWav | null {
+  if (buffer.byteLength < 44) return null;
+  const view = new DataView(buffer);
+  const sampleRate = view.getUint32(24, true);
+  const numChannels = Math.max(1, view.getUint16(22, true));
+  const bitsPerSample = view.getUint16(34, true);
+  if (!sampleRate || (bitsPerSample !== 16 && bitsPerSample !== 32)) return null;
+  let offset = 12;
+  let dataOffset = 44;
+  let dataBytes = buffer.byteLength - 44;
+  while (offset + 8 <= buffer.byteLength) {
+    const id =
+      String.fromCharCode(view.getUint8(offset)) +
+      String.fromCharCode(view.getUint8(offset + 1)) +
+      String.fromCharCode(view.getUint8(offset + 2)) +
+      String.fromCharCode(view.getUint8(offset + 3));
+    const size = view.getUint32(offset + 4, true);
+    if (id === 'data') {
+      dataOffset = offset + 8;
+      dataBytes = Math.min(size, buffer.byteLength - dataOffset);
+      break;
+    }
+    offset += 8 + size + (size % 2);
+  }
+  const bytesPerSample = bitsPerSample / 8;
+  const totalFrames = Math.floor(dataBytes / (bytesPerSample * numChannels));
+  if (totalFrames <= 0) return null;
+  const mono = new Float32Array(totalFrames);
+  for (let i = 0; i < totalFrames; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < numChannels; ch++) {
+      const pos = dataOffset + (i * numChannels + ch) * bytesPerSample;
+      sum += bitsPerSample === 16 ? view.getInt16(pos, true) / 32768 : view.getFloat32(pos, true);
+    }
+    mono[i] = sum / numChannels;
+  }
+  return {
+    sampleRate,
+    samples: mono,
+    duration: totalFrames / sampleRate,
+    blobUrl,
+  };
+}
+
+function normalizeAudioLengthNatural(
+  samples: Float32Array,
+  sampleRate: number,
+  targetFrames: number
+): Float32Array {
+  if (targetFrames <= 0 || samples.length === 0 || samples.length === targetFrames) {
+    return samples;
+  }
+  const win = Math.max(1, Math.round(sampleRate * 0.02));
+  const nWins = Math.floor(samples.length / win);
+  if (nWins < 10) {
+    const out = new Float32Array(targetFrames);
+    out.set(samples.subarray(0, Math.min(samples.length, targetFrames)));
+    return out;
+  }
+
+  const rms = new Float32Array(nWins);
+  for (let w = 0; w < nWins; w++) {
+    let sum = 0;
+    const base = w * win;
+    for (let i = 0; i < win; i++) {
+      const v = samples[base + i];
+      sum += v * v;
+    }
+    rms[w] = Math.sqrt(sum / win);
+  }
+
+  // Case 1: Audio is shorter than targetFrames (e.g. Qwen3).
+  // Insert extra duration ONLY inside existing silent pause gaps so voiced speech is 100% untouched (zero robotic artifacts).
+  if (samples.length < targetFrames) {
+    const extraFrames = targetFrames - samples.length;
+    const minSepWins = Math.max(15, Math.round((0.45 * sampleRate) / win));
+    const marginWins = Math.max(4, Math.floor(nWins * 0.05));
+    const pauseCenters: number[] = [];
+
+    for (let w = marginWins; w < nWins - marginWins; w++) {
+      if (rms[w] < 0.006 && rms[w] <= rms[w - 1] && rms[w] <= rms[w + 1]) {
+        if (
+          pauseCenters.length === 0 ||
+          w - pauseCenters[pauseCenters.length - 1] >= minSepWins
+        ) {
+          pauseCenters.push(w);
+        }
+      }
+    }
+
+    if (pauseCenters.length === 0) {
+      const out = new Float32Array(targetFrames);
+      out.set(samples, 0);
+      return out;
+    }
+
+    const splitPoints = pauseCenters.map((w) => {
+      const start = w * win;
+      const end = Math.min(samples.length, start + win);
+      let minIdx = start;
+      let minVal = Math.abs(samples[start] || 0);
+      for (let i = start + 1; i < end; i++) {
+        const a = Math.abs(samples[i]);
+        if (a < minVal) {
+          minVal = a;
+          minIdx = i;
+        }
+      }
+      return minIdx;
+    });
+
+    const perPause = Math.floor(extraFrames / splitPoints.length);
+    const remainder = extraFrames - perPause * splitPoints.length;
+    const out = new Float32Array(targetFrames);
+    let inCursor = 0;
+    let outCursor = 0;
+    for (let i = 0; i < splitPoints.length; i++) {
+      const pt = splitPoints[i];
+      const segLen = pt - inCursor;
+      if (segLen > 0) {
+        out.set(samples.subarray(inCursor, pt), outCursor);
+        outCursor += segLen;
+      }
+      const pad = perPause + (i === splitPoints.length - 1 ? remainder : 0);
+      outCursor += pad;
+      inCursor = pt;
+    }
+    const tailLen = samples.length - inCursor;
+    if (tailLen > 0 && outCursor + tailLen <= targetFrames) {
+      out.set(samples.subarray(inCursor), outCursor);
+    }
+    return out;
+  }
+
+  // Case 2: Audio is longer than targetFrames (e.g. XTTS-v2).
+  // First compact excess silence gaps down to natural 70ms pauses without speeding up spoken words.
+  const keepWins: boolean[] = new Array(nWins).fill(true);
+  let removeWinsNeeded = Math.ceil((samples.length - targetFrames) / win);
+  const minKeepPauseWins = 3; // ~60ms minimum pause preserved
+
+  let runStart = -1;
+  const silentRuns: { start: number; len: number }[] = [];
+  for (let w = 0; w < nWins; w++) {
+    if (rms[w] < 0.005) {
+      if (runStart < 0) runStart = w;
+    } else if (runStart >= 0) {
+      if (w - runStart > minKeepPauseWins) {
+        silentRuns.push({ start: runStart, len: w - runStart });
+      }
+      runStart = -1;
+    }
+  }
+  if (runStart >= 0 && nWins - runStart > minKeepPauseWins) {
+    silentRuns.push({ start: runStart, len: nWins - runStart });
+  }
+
+  for (const run of silentRuns) {
+    if (removeWinsNeeded <= 0) break;
+    const removable = Math.min(removeWinsNeeded, run.len - minKeepPauseWins);
+    const cutStart = run.start + Math.floor((run.len - removable) / 2);
+    for (let k = 0; k < removable; k++) {
+      keepWins[cutStart + k] = false;
+    }
+    removeWinsNeeded -= removable;
+  }
+
+  const compacted: number[] = [];
+  for (let w = 0; w < nWins; w++) {
+    if (keepWins[w]) {
+      const base = w * win;
+      for (let i = 0; i < win; i++) compacted.push(samples[base + i]);
+    }
+  }
+  for (let i = nWins * win; i < samples.length; i++) {
+    compacted.push(samples[i]);
+  }
+
+  const out = new Float32Array(targetFrames);
+  if (compacted.length <= targetFrames) {
+    out.set(compacted, 0);
+    return out;
+  }
+
+  // Copy natural-speed speech up to targetFrames and apply a smooth 30ms fade-out so words never speed up.
+  for (let i = 0; i < targetFrames; i++) {
+    out[i] = compacted[i];
+  }
+  const fadeLen = Math.min(Math.round(sampleRate * 0.03), Math.floor(targetFrames / 4));
+  for (let i = 0; i < fadeLen; i++) {
+    out[targetFrames - 1 - i] *= i / fadeLen;
+  }
+  return out;
+}
+
+function encodePcm16WavBlob(samples: Float32Array, sampleRate: number): Blob {
+  const numFrames = samples.length;
+  const buffer = new ArrayBuffer(44 + numFrames * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numFrames * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numFrames * 2, true);
+  for (let i = 0; i < numFrames; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 function App() {
@@ -332,6 +561,10 @@ function App() {
   const [ratingJob, setRatingJob] = useState('');
   const [agreement, setAgreement] = useState('');
   const [selectedMetricModel, setSelectedMetricModel] = useState<string>('all');
+  const [normalizeLength, setNormalizeLength] = useState<boolean>(false);
+  const originalAudioMemory = useRef<Record<string, ParsedWav>>({});
+  const normalizedAudioMemory = useRef<Record<string, { blobUrl: string; duration: number; targetKey: string }>>({});
+  const [audioMemVersion, setAudioMemVersion] = useState(0);
   const dragged = useRef('');
   const [clock, setClock] = useState(Date.now());
 
@@ -496,6 +729,82 @@ function App() {
     });
   }
 
+  const completedJobs = jobs.filter((j) => j.status === 'complete');
+
+  useEffect(() => {
+    let cancelled = false;
+    const toLoad = completedJobs.filter((j) => j.audio_url && !originalAudioMemory.current[j.id]);
+    if (!toLoad.length) return;
+    Promise.all(
+      toLoad.map(async (j) => {
+        try {
+          const resp = await fetch(API + j.audio_url!, { credentials: 'include' });
+          if (!resp.ok) return;
+          const buf = await resp.arrayBuffer();
+          if (cancelled) return;
+          const origBlob = new Blob([buf], { type: 'audio/wav' });
+          const origUrl = URL.createObjectURL(origBlob);
+          const parsed = parsePcmWav(buf, origUrl);
+          if (parsed) {
+            originalAudioMemory.current[j.id] = parsed;
+          }
+        } catch {
+          /* fallback to direct URL */
+        }
+      })
+    ).then(() => {
+      if (!cancelled) setAudioMemVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobs]);
+
+  const targetDuration = (() => {
+    const durations = completedJobs
+      .map((j) => originalAudioMemory.current[j.id]?.duration)
+      .filter((d): d is number => typeof d === 'number' && d > 0)
+      .sort((a, b) => a - b);
+    if (!durations.length) return null;
+    const mid = Math.floor(durations.length / 2);
+    return durations.length % 2 === 1 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
+  })();
+
+  useEffect(() => {
+    if (!normalizeLength || targetDuration === null) return;
+    const targetKey = 'pause-v2-' + targetDuration.toFixed(4);
+    let updated = false;
+    for (const j of completedJobs) {
+      const orig = originalAudioMemory.current[j.id];
+      if (!orig) continue;
+      const existing = normalizedAudioMemory.current[j.id];
+      if (existing && existing.targetKey === targetKey) continue;
+      if (existing?.blobUrl) {
+        URL.revokeObjectURL(existing.blobUrl);
+      }
+      const targetFrames = Math.max(1, Math.round(targetDuration * orig.sampleRate));
+      const stretched = normalizeAudioLengthNatural(orig.samples, orig.sampleRate, targetFrames);
+      const normBlob = encodePcm16WavBlob(stretched, orig.sampleRate);
+      normalizedAudioMemory.current[j.id] = {
+        blobUrl: URL.createObjectURL(normBlob),
+        duration: targetFrames / orig.sampleRate,
+        targetKey,
+      };
+      updated = true;
+    }
+    if (updated) setAudioMemVersion((v) => v + 1);
+  }, [normalizeLength, targetDuration, audioMemVersion, jobs]);
+
+  function resolveJobAudioUrl(job: Job | undefined): string | undefined {
+    if (!job?.audio_url) return undefined;
+    if (normalizeLength) {
+      const norm = normalizedAudioMemory.current[job.id];
+      if (norm?.blobUrl) return norm.blobUrl;
+      return job.audio_url + '?normalize_length=1';
+    }
+    return originalAudioMemory.current[job.id]?.blobUrl || job.audio_url;
+  }
+
   function card(id: string) {
     const model = models.find((m) => m.id === id) || {
       id,
@@ -534,7 +843,7 @@ function App() {
         </header>
 
         {job?.status === 'complete' && job.audio_url ? (
-          <AudioPlayer path={job.audio_url} />
+          <AudioPlayer path={resolveJobAudioUrl(job)!} />
         ) : (
           <div className="empty-track">
             <div className="track-line" />
@@ -590,11 +899,22 @@ function App() {
           {job?.runtime_seconds != null && (
             <span className="timing-stat">Latency: {job.runtime_seconds.toFixed(2)}s</span>
           )}
+          {job?.status === 'complete' && originalAudioMemory.current[job.id] && (
+            <span className="timing-stat">
+              {normalizeLength && targetDuration
+                ? `Length: ${targetDuration.toFixed(1)}s (orig ${originalAudioMemory.current[job.id].duration.toFixed(1)}s)`
+                : `Length: ${originalAudioMemory.current[job.id].duration.toFixed(1)}s`}
+            </span>
+          )}
           {job?.status === 'complete' && job.audio_url && (
             <a
               className="btn-card-download"
-              href={API + job.audio_url}
-              download={`${model.name.replace(/\s+/g, '_')}.wav`}
+              href={
+                resolveJobAudioUrl(job)!.startsWith('blob:')
+                  ? resolveJobAudioUrl(job)!
+                  : API + resolveJobAudioUrl(job)!
+              }
+              download={`${model.name.replace(/\s+/g, '_')}${normalizeLength ? '_normalized' : ''}.wav`}
               title={`Download ${model.name} WAV recording`}
             >
               Download WAV
@@ -633,8 +953,6 @@ function App() {
     const m = metrics[jobId].metrics.find((item) => item.name === key);
     return m ? m.value : null;
   }
-
-  const completedJobs = jobs.filter((j) => j.status === 'complete');
   const getLeader = (def: MetricDef) => {
     if (completedJobs.length < 2) return null;
     let bestJob: Job | null = null;
@@ -702,6 +1020,33 @@ function App() {
             )}
             <div className="drop-hint">Tap Add or Remove to select engines. Use arrows to change their order.</div>
           </section>
+
+          <div className="side-title" style={{ marginTop: '20px' }}>
+            AUDIO LENGTH
+          </div>
+          <label
+            className={'length-norm-radio' + (normalizeLength ? ' active' : '')}
+            title="Toggle equal audio length across all generated models while keeping original audio in memory"
+          >
+            <input
+              type="radio"
+              name="normalize-audio-length"
+              checked={normalizeLength}
+              onClick={() => setNormalizeLength((prev) => !prev)}
+              onChange={() => {}}
+            />
+            <span className="radio-dot" aria-hidden="true" />
+            <span className="radio-copy">
+              <strong>Normalize Audio Length</strong>
+              <small>
+                {normalizeLength
+                  ? targetDuration
+                    ? `Equalized to ${targetDuration.toFixed(1)}s (original in memory)`
+                    : 'Equalizing length (original in memory)'
+                  : 'Original length kept in memory'}
+              </small>
+            </span>
+          </label>
 
           <div className="side-title" style={{ marginTop: '24px' }}>
             SPEECH PRESETS
@@ -1246,7 +1591,7 @@ function App() {
                               <span className="blind-tag">{alias}</span>
                               {revealed && <strong className="revealed-name">{realName}</strong>}
                             </div>
-                            {j.audio_url && <AudioPlayer path={j.audio_url} />}
+                            {j.audio_url && <AudioPlayer path={resolveJobAudioUrl(j)!} />}
                           </div>
                         );
                       })}
