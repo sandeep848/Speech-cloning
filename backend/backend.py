@@ -24,7 +24,7 @@ from pathlib import Path
 from statistics import median
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -792,8 +792,8 @@ def recording(job_id: str, normalize_length: bool = False):
         return original
     if preview is None:
         return original
-    return StreamingResponse(
-        io.BytesIO(preview), media_type="audio/wav",
+    return Response(
+        content=preview, media_type="audio/wav",
         headers={"Content-Disposition": f'inline; filename="{job_id}_pause_adjusted.wav"'},
     )
 

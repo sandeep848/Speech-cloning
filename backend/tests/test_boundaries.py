@@ -167,6 +167,20 @@ def test_backup_restore_and_corruption(tmp_path):
     assert not (tmp_path / 'corrupt-restore').exists()
 
 
+def test_backup_clears_missing_audio_references(tmp_path):
+    from app.services.backup import backup, restore
+    source, snapshot, restored = [tmp_path / name for name in ('source_missing', 'snap_missing', 'restored_missing')]
+    source.mkdir()
+    with connect(source / 'studio.sqlite3') as c:
+        c.execute('CREATE TABLE jobs(id TEXT,status TEXT,output TEXT)')
+        c.execute('CREATE TABLE references_audio(id TEXT,path TEXT)')
+        c.execute("INSERT INTO jobs VALUES ('orphan','complete',?)", (str(source / 'audio' / 'gone.wav'),))
+    backup(source, snapshot)
+    restore(snapshot, restored)
+    with connect(restored / 'studio.sqlite3') as c:
+        assert c.execute('SELECT output FROM jobs').fetchone()[0] is None
+
+
 def test_restart_reconciles_published_audio_without_rerunning(tmp_path):
     import wave
     from app.repositories import jobs
@@ -224,3 +238,35 @@ def test_adjustment_changes_only_digital_silence(tmp_path, target_frames):
         actual = np.frombuffer(audio.readframes(target_frames), dtype="<i2").reshape(-1, 2)
     np.testing.assert_array_equal(actual[np.any(actual != 0, axis=1)], np.vstack((head, tail)))
     assert path.read_bytes() == original
+
+
+def test_adjustment_distributes_across_pauses_and_applies_best_effort(tmp_path):
+    import io
+    import wave
+    import numpy as np
+    from app.services.audio import adjust_silent_pauses
+
+    path = tmp_path / "multi_pause.wav"
+    sr = 8000
+    tone = np.full((800, 1), 100, dtype="<i2")
+    pause = np.zeros((2400, 1), dtype="<i2")  # 300ms each
+    samples = np.vstack((tone, pause, tone, pause, tone)).astype("<i2")  # 7200 frames = 0.9s
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((1, 2, sr, 0, "NONE", "not compressed"))
+        audio.writeframes(samples.tobytes())
+
+    # Target 0.6s (4800 frames): requires -2400 frames; both pauses should shorten equally (-1200 each -> 1200 each).
+    adjusted = adjust_silent_pauses(path, 0.6)
+    assert adjusted is not None
+    with wave.open(io.BytesIO(adjusted), "rb") as audio:
+        assert audio.getnframes() == 4800
+        out = np.frombuffer(audio.readframes(4800), dtype="<i2").reshape(-1)
+    assert np.all(out[800:2000] == 0) and np.all(out[2000:2800] == 100)
+    assert np.all(out[2800:4000] == 0) and np.all(out[4000:4800] == 100)
+
+    # Target 0.1s (800 frames): exceeds safe capacity, so apply best-effort (keep >= 80ms = 640 frames per pause).
+    partial = adjust_silent_pauses(path, 0.1)
+    assert partial is not None
+    with wave.open(io.BytesIO(partial), "rb") as audio:
+        assert audio.getnframes() == 800 * 3 + 640 * 2
+        assert len(audio.readframes(audio.getnframes())) == audio.getnframes() * 2

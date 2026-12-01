@@ -29,9 +29,18 @@ def backup(source, destination):
         (destination / 'audio').mkdir()
         manifest = {}
         with sqlite3.connect(destination / 'studio.sqlite3') as saved:
-            for query in ('SELECT path FROM references_audio', 'SELECT output FROM jobs WHERE output IS NOT NULL'):
-                for (value,) in saved.execute(query):
+            for select_query, clear_query in (
+                ('SELECT id,path FROM references_audio WHERE path IS NOT NULL', 'UPDATE references_audio SET path=NULL WHERE id=?'),
+                ('SELECT id,output FROM jobs WHERE output IS NOT NULL', 'UPDATE jobs SET output=NULL WHERE id=?'),
+            ):
+                for identifier, value in saved.execute(select_query).fetchall():
                     original = Path(value)
+                    if not original.is_file():
+                        relocated = source / 'audio' / original.name
+                        original = relocated if relocated.is_file() else None
+                    if original is None:
+                        saved.execute(clear_query, (identifier,))
+                        continue
                     checksum = _digest(original)
                     name = original.name
                     if name in manifest and manifest[name] != checksum:

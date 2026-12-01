@@ -184,6 +184,15 @@ def test_xtts_uses_full_reference_conditioning(monkeypatch, tmp_path):
         adapter.synthesize("Hallo, Welt.", ref, "")
     assert len(invalid_attempts) == 2
 
+    # Fast-spoken long German clauses (~27 chars/s) must be accepted, not rejected as truncated.
+    monkeypatch.setattr(engine, "inference", lambda **kwargs: {"wav": tone(seconds=3.6)})
+    fast_samples, fast_rate = adapter.synthesize(
+        "Jeden Morgen trinke ich einen heißen Kaffee, bevor ich mit der U-Bahn pünktlich ins Büro fahre.",
+        ref,
+        "",
+    )
+    assert abs(len(fast_samples) / fast_rate - 3.6) < 0.05
+
 
 
 def test_cosy_internal_pieces_are_contiguous(monkeypatch, tmp_path):

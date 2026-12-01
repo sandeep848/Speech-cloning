@@ -187,8 +187,8 @@ def synthesize(
     for sent in sents:
         infer_text = _prepare_clause_text(sent)
         char_len = max(1, len(infer_text))
-        min_s = (0.35 if char_len < 30 else max(0.8, (char_len / 22.0) - 0.3)) / speed_val
-        max_s = max(3.2, (char_len / 9.5) + 1.5) / speed_val
+        min_s = (0.35 if char_len < 30 else max(0.6, (char_len / 32.0) - 0.2)) / speed_val
+        max_s = max(3.2, (char_len / 8.0) + 2.0) / speed_val
 
         best_chunk = None
         for attempt_temp in (temp_val, max(0.45, temp_val - 0.15)):

@@ -58,30 +58,62 @@ def adjust_silent_pauses(path: Path, target_seconds: float) -> bytes | None:
     if not pauses:
         return None
 
-    remaining = abs(target - frames)
+    shortening = target < frames
+    max_pause = round(1.2 * rate)
+    capacities = []
+    for start, end in pauses:
+        length = end - start
+        if shortening:
+            capacities.append(max(0, length - min_pause))
+        else:
+            # Allow extending pauses up to +0.5s or 2x, capped at 1.2s total for natural cadence.
+            extended = min(max_pause, max(length * 2, length + round(0.5 * rate)))
+            capacities.append(max(0, extended - length))
+
+    total_capacity = sum(capacities)
+    if total_capacity <= 0:
+        return None
+
+    desired = abs(target - frames)
+    to_apply = min(desired, total_capacity)
+
+    # Distribute adjustment proportionally across all pauses so rhythm stays natural.
+    allocations = [0] * len(pauses)
+    if to_apply == total_capacity:
+        allocations = list(capacities)
+    else:
+        remainders = []
+        allocated = 0
+        for idx, cap in enumerate(capacities):
+            exact = to_apply * cap / total_capacity
+            whole = min(cap, int(exact))
+            allocations[idx] = whole
+            allocated += whole
+            remainders.append((exact - whole, idx))
+        leftover = to_apply - allocated
+        for _, idx in sorted(remainders, reverse=True):
+            if leftover == 0:
+                break
+            if allocations[idx] < capacities[idx]:
+                allocations[idx] += 1
+                leftover -= 1
+
     changed = []
     bytes_per_frame = 2 * channels
     cursor = 0
-    for start, end in pauses:
-        length = end - start
-        # Retain at least 80 ms when shortening. At most double each pause when extending.
-        capacity = length - min_pause if target < frames else length
-        adjustment = min(remaining, capacity)
+    for (start, end), adjustment in zip(pauses, allocations):
         if not adjustment:
             continue
-        replacement_frames = length - adjustment if target < frames else length + adjustment
+        length = end - start
+        replacement_frames = length - adjustment if shortening else length + adjustment
         changed.extend((pcm[cursor * bytes_per_frame:start * bytes_per_frame],
                         bytes(replacement_frames * bytes_per_frame)))
         cursor = end
-        remaining -= adjustment
-        if remaining == 0:
-            break
-    if remaining:
-        return None
 
+    final_frames = frames - to_apply if shortening else frames + to_apply
     changed.append(pcm[cursor * bytes_per_frame:])
     result = io.BytesIO()
     with wave.open(result, "wb") as preview:
-        preview.setparams((channels, 2, rate, target, "NONE", "not compressed"))
+        preview.setparams((channels, 2, rate, final_frames, "NONE", "not compressed"))
         preview.writeframes(b"".join(changed))
     return result.getvalue()

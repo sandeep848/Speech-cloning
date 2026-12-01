@@ -20,8 +20,8 @@ It includes a FastAPI backend, a React + TypeScript frontend, punctuation-aware 
   - Preserves native sample rates (`24 kHz`) and accounts for existing edge silence so pauses are never doubled.
 - **Stabilized XTTS-v2 Cloning & Audio Normalization**:
   - Converts trailing clause commas/semicolons into clean terminal stops before GPT inference to reduce babbling and repeated phrases at clause boundaries. The adapter retries implausible chunks before returning an error.
-  - Uses stable sampling defaults (`XTTS_TEMPERATURE=0.55`, `XTTS_TOP_P=0.80`, `XTTS_TOP_K=40`, `XTTS_REPETITION_PENALTY=10.0`).
-  - Normalizes XTTS-v2 active-speech loudness to `0.06` RMS (`~-24.4 dBFS`, peak cap `0.85`) to match the reference voice and sibling models.
+  - Uses stable sampling defaults (`XTTS_TEMPERATURE=0.65`, `XTTS_TOP_P=0.85`, `XTTS_TOP_K=50`, `XTTS_REPETITION_PENALTY=10.0`).
+  - Normalizes XTTS-v2 active-speech loudness to `0.064` RMS (`~-23.9 dBFS`, peak cap `0.85`) to match the reference voice and sibling models.
 - **12 Non-Repeating Automated Comparison Metrics**:
   1. **Character Error Rate (`cer`)** — Whisper ASR + `jiwer` character accuracy
   2. **Word Error Rate (`wer`)** — Whisper ASR + `jiwer` word accuracy
@@ -56,6 +56,7 @@ Voice-Comparison-Studio-Final-Windows/
 │   ├── evaluator.py            # Automated evaluation pipeline (Whisper, ECAPA, ScoreQ, DNSMOS, Prosody, Loudness)
 │   ├── requirements.txt        # Production Python dependencies
 │   ├── requirements-test.txt   # Lightweight CI test dependencies
+│   ├── app/                    # Extracted config, DB connection, job repository, schemas, security, and audio/backup services
 │   ├── models/
 │   │   ├── __init__.py         # Model registry, silence trimming, waveform assembly, and timing logger
 │   │   ├── pacing.py           # Punctuation-aware phrasing and speech-rate control
@@ -63,11 +64,17 @@ Voice-Comparison-Studio-Final-Windows/
 │   │   ├── cosyvoice3/model.py # Fun-CosyVoice3 0.5B adapter
 │   │   └── xtts_v2/model.py    # Coqui XTTS-v2 adapter with clause normalization & RMS leveling
 │   ├── reference/              # Reference speaker audio (reference.wav) and transcript (reference.txt)
-│   └── tests/                  # Pytest unit and regression suite
+│   └── tests/                  # Pytest unit, boundary, pacing, performance, and API regression suite
 ├── frontend/
-│   ├── src/main.tsx            # React + TypeScript comparison workspace, benchmark matrix, and blind MOS test
+│   ├── src/App.tsx             # React + TypeScript comparison workspace, benchmark matrix, and blind MOS test
+│   ├── src/api/                # Typed API client and shared response models
+│   ├── src/components/         # AudioPlayer and ErrorBoundary components
+│   ├── src/features/           # Evaluation metric definitions and generation presets
 │   ├── src/style.css           # Studio styles
-│   └── package.json            # Frontend build configuration
+│   ├── tests/responsive.cjs    # Playwright responsive UI verification across 320px–1440px viewports
+│   └── package.json            # Frontend build and test configuration
+├── scripts/                    # Offline backup/restore, contract/structure checks, and real-model smoke gate
+├── docs/                       # Architecture, security, testing, deployment, and audit documentation
 └── deploy/                     # Production Caddyfile and systemd service templates
 ```
 
@@ -107,13 +114,21 @@ python backend/benchmark.py --models xtts-v2 --devices gpu cpu --repetitions 1
 ### 4. Run Diagnostics & Automated Tests
 ```bash
 # Check reference audio health and model availability:
-python backend/doctor.py
+python3 backend/doctor.py
 
 # Run all backend unit and regression tests:
 pytest backend/tests -q
 
-# Build and type-check the frontend:
-cd frontend && npm run build
+# Check Python contract baselines and repository module boundaries:
+python3 scripts/check_contracts.py && python3 scripts/check_structure.py
+
+# Build, type-check, and run Playwright responsive UI tests:
+npm --prefix frontend run build && npm --prefix frontend run test:responsive
+
+# Run the real-model + evaluator smoke gate (requires weights & reference):
+SMOKE_REFERENCE_AUDIO=backend/reference/reference.wav \
+SMOKE_REFERENCE_TEXT=backend/reference/reference.txt \
+python3 scripts/model_smoke.py --report /tmp/model-smoke.json
 ```
 
 ---
@@ -133,13 +148,13 @@ Environment variables can be set in `backend/.env` or exported in the shell:
 | `PARAGRAPH_PAUSE_MS` | `450` | Pause duration between paragraphs (ms) |
 | `CONTINUATION_PAUSE_MS` | `90` | Pause duration at word-bounded long-clause splits (ms) |
 | `MAX_INTERNAL_PAUSE_MS` | `650` | Maximum internal silence gap retained inside a chunk (ms) |
-| `XTTS_TEMPERATURE` | `0.55` | XTTS-v2 autoregressive GPT sampling temperature |
-| `XTTS_TOP_P` | `0.80` | XTTS-v2 nucleus sampling threshold |
-| `XTTS_TOP_K` | `40` | XTTS-v2 top-k sampling threshold |
+| `XTTS_TEMPERATURE` | `0.65` | XTTS-v2 autoregressive GPT sampling temperature |
+| `XTTS_TOP_P` | `0.85` | XTTS-v2 nucleus sampling threshold |
+| `XTTS_TOP_K` | `50` | XTTS-v2 top-k sampling threshold |
 | `XTTS_REPETITION_PENALTY` | `10.0` | XTTS-v2 token repetition penalty |
-| `XTTS_TARGET_RMS` | `0.06` | Target active-speech RMS amplitude (`~-24.4 dBFS`) for XTTS-v2 |
+| `XTTS_TARGET_RMS` | `0.064` | Target active-speech RMS amplitude (`~-23.9 dBFS`) for XTTS-v2 |
 | `XTTS_MAX_PEAK` | `0.85` | Peak amplitude ceiling for normalized XTTS-v2 audio |
-| `QWEN_TEMPERATURE` | `0.9` | Qwen3-TTS sampling temperature |
+| `QWEN_TEMPERATURE` | `0.75` | Qwen3-TTS sampling temperature |
 | `QWEN_BATCH_SIZE` | `2` (CUDA) / `1` (CPU) | Phrase batch size for Qwen3-TTS after the first chunk |
 
 ---

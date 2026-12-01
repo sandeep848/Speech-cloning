@@ -15,6 +15,12 @@ FILES = ["backend/backend.py", "backend/models/__init__.py",
          *[f"backend/models/{name}/model.py" for name in ("qwen3", "cosyvoice3", "xtts_v2")],
          "backend/app/security/session.py", "backend/app/db/connection.py"]
 
+def _dump_ast(node):
+    if sys.version_info >= (3, 13):
+        return ast.dump(node, include_attributes=False, show_empty=True)
+    return ast.dump(node, include_attributes=False)
+
+
 def snapshot():
     result = {}
     for path in FILES:
@@ -32,14 +38,14 @@ def snapshot():
         for node in nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
                 result[f"{path}:{node.name}"] = {
-                    "arguments": ast.dump(node.args, include_attributes=False),
-                    "returns": ast.dump(node.returns) if node.returns else None,
+                    "arguments": _dump_ast(node.args),
+                    "returns": _dump_ast(node.returns) if node.returns else None,
                     "async": isinstance(node, ast.AsyncFunctionDef),
-                    "decorators": [ast.dump(x) for x in node.decorator_list],
+                    "decorators": [_dump_ast(x) for x in node.decorator_list],
                 }
             elif isinstance(node, ast.ClassDef):
-                fields = [ast.dump(x) for x in node.body if isinstance(x, ast.AnnAssign)]
-                methods = {x.name: ast.dump(x.args) for x in node.body
+                fields = [_dump_ast(x) for x in node.body if isinstance(x, ast.AnnAssign)]
+                methods = {x.name: _dump_ast(x.args) for x in node.body
                            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and not x.name.startswith("_")}
                 result[f"{path}:{node.name}"] = {"fields": fields, "methods": methods}
     return result
