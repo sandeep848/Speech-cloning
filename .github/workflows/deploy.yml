@@ -44,6 +44,8 @@ jobs:
         working-directory: frontend
         env:
           GITHUB_PAGES_BASE: /${{ github.event.repository.name }}/
+      - name: Verify calculator in Pages artifact
+        run: cmp frontend/public/gpu-cost-calculator.html frontend/dist/gpu-cost-calculator.html
       - uses: actions/upload-pages-artifact@v4
         with:
           path: frontend/dist
