@@ -34,11 +34,25 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
     paragraph = _pause("PARAGRAPH_PAUSE_MS", 450)
     continuation = _pause("CONTINUATION_PAUSE_MS", 90)
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    paragraphs = [re.sub(r"\s+", " ", p).strip()
-                  for p in re.split(r"\n[ \t]*\n+", text) if p.strip()]
+    paragraphs = [p for p in re.split(r"\n[ \t]*\n+", text) if p.strip()]
     result: list[SpeechChunk] = []
-    for paragraph_index, content in enumerate(paragraphs):
+    for paragraph_index, block in enumerate(paragraphs):
+        lines = []
+        list_starts = []
+        offset = 0
         protected = set()
+        for raw_line in block.split("\n"):
+            line = " ".join(raw_line.split())
+            if not line:
+                continue
+            marker = re.match(r"\d{1,9}[.)](?= \S)", line)
+            if marker:
+                if offset:
+                    list_starts.append(offset - 1)
+                protected.add(offset + marker.end() - 1)
+            lines.append(line)
+            offset += len(line) + 1
+        content = " ".join(lines)
         for pattern in (
             r"(?<=\d)[.,](?=\d)",
             r"\b(?:Dr|Prof|Mr|Mrs|Ms|Sr|Jr|bzw|ca|usw|etc|z|B|d|h)\.",
@@ -47,7 +61,7 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
         ):
             for match in re.finditer(pattern, content):
                 protected.update(range(match.start(), match.end()))
-        boundaries = []
+        boundaries = dict.fromkeys(list_starts, sentence)
         boundary_pattern = r'''[.!?]+["'”’»)]*(?=\s|$)|[;:](?=\s|$)'''
         if split_commas:
             boundary_pattern += r"|,(?=\s|$)"
@@ -55,11 +69,10 @@ def plan_speech(text: str, max_chars: int = 220) -> list[SpeechChunk]:
             if match.start() in protected:
                 continue
             pause = sentence if content[match.start()] in '.!?' else comma
-            boundaries.append((match.end(), pause))
-        if not boundaries or boundaries[-1][0] != len(content):
-            boundaries.append((len(content), continuation))
+            boundaries[match.end()] = pause
+        boundaries.setdefault(len(content), continuation)
         start = 0
-        for end, pause in boundaries:
+        for end, pause in sorted(boundaries.items()):
             phrase = content[start:end].strip()
             start = end
             while len(phrase) > max_chars:

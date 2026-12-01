@@ -172,10 +172,11 @@ def synthesize(
 
     clean_text = text.strip()
     plan = _expand_long_xtts_plan(plan_speech(clean_text))
-    sents = [item.text for item in plan]
     rate = int(engine.synthesizer.output_sample_rate)
 
     wav_chunks = []
+    spoken_texts = []
+    pauses = []
     speed_val = float(os.getenv("XTTS_SPEED", "1.00")) * get_speech_rate("xtts-v2")
     if not 0.5 <= speed_val <= 1.5:
         raise ValueError("Combined XTTS_SPEED and XTTS_SPEECH_RATE must be between 0.5 and 1.5")
@@ -184,13 +185,13 @@ def synthesize(
     top_k_val = int(os.getenv("XTTS_TOP_K", "50"))
     top_p_val = float(os.getenv("XTTS_TOP_P", "0.85"))
 
-    for sent in sents:
-        infer_text = _prepare_clause_text(sent)
+    def synthesize_clause(text, pause_after_ms, *, can_split):
+        infer_text = _prepare_clause_text(text)
         char_len = max(1, len(infer_text))
         min_s = (0.35 if char_len < 30 else max(0.6, (char_len / 32.0) - 0.2)) / speed_val
         max_s = max(3.2, (char_len / 8.0) + 2.0) / speed_val
 
-        best_chunk = None
+        durations = []
         for attempt_temp in (temp_val, max(0.45, temp_val - 0.15)):
             out = model.inference(
                 text=infer_text,
@@ -209,18 +210,34 @@ def synthesize(
             if not chunk.size or not np.isfinite(chunk).all():
                 continue
             dur_s = chunk.size / rate
+            durations.append(round(dur_s, 2))
             if min_s <= dur_s <= max_s:
                 mark_first_audio()
-                best_chunk = chunk
-                break
-        if best_chunk is None:
-            raise RuntimeError("XTTS-v2 did not return a complete clause within the expected duration")
-        wav_chunks.append(best_chunk)
+                wav_chunks.append(chunk)
+                spoken_texts.append(text)
+                pauses.append(pause_after_ms)
+                return
+
+        # A long clause that runs away or ends early may work as two shorter phrases.
+        if can_split and len(text) >= 60:
+            cuts = [index for index, char in enumerate(text) if char == " " and 20 <= index < len(text) - 20]
+            if cuts:
+                cut = min(cuts, key=lambda index: abs(index - len(text) // 2))
+                synthesize_clause(text[:cut], float(os.getenv("CONTINUATION_PAUSE_MS", "90")), can_split=False)
+                synthesize_clause(text[cut + 1:], pause_after_ms, can_split=False)
+                return
+        raise RuntimeError(
+            "XTTS-v2 did not return a complete clause within the expected duration "
+            f"(clause length {char_len}, expected {min_s:.2f}–{max_s:.2f}s, observed {durations})"
+        )
+
+    for item in plan:
+        synthesize_clause(item.text, item.pause_after_ms, can_split=True)
 
     if not wav_chunks:
         raise RuntimeError("XTTS-v2 returned no audio")
-    samples = assemble_speech_waveform(wav_chunks, rate=rate, texts=sents,
-            pauses_ms=[item.pause_after_ms for item in plan],
+    samples = assemble_speech_waveform(wav_chunks, rate=rate, texts=spoken_texts,
+            pauses_ms=pauses,
             speech_rate=1.0)
     samples = _normalize_audio(samples)
     return samples, rate

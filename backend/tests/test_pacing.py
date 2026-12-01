@@ -28,6 +28,13 @@ def test_single_wrapped_line_does_not_create_paragraph_pause():
     assert len(plan) == 1 and plan[0].text == 'A sentence wrapped onto another line.'
 
 
+def test_numbered_lists_keep_markers_with_their_items():
+    plan = plan_speech("Einkaufsliste:\n\n1. Apfel\r\n 2. Auto\n3) Brot\n   und Butter\n4. 1,85 Euro.")
+    assert [chunk.text for chunk in plan] == [
+        "Einkaufsliste:", "1. Apfel", "2. Auto", "3) Brot und Butter", "4. 1,85 Euro."
+    ]
+
+
 def test_numbers_titles_initials_and_quotes_are_preserved():
     text = 'Dr. A. Müller zahlt 1,85 Euro, bzw. 65.000 Euro. "Goodbye!"'
     plan = plan_speech(text)

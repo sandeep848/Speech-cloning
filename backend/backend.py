@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import traceback
 import uuid
 import wave
 import zipfile
@@ -557,7 +558,14 @@ async def run_job(job_id, model, text, path, reference_text, language="German"):
                 if isinstance(exc, (TimeoutError, ConnectionError)) and retry < 2:
                     await asyncio.sleep(0.25 * (2 ** retry))
                     continue
-                logger.error(json.dumps({"job_id": job_id, "model_id": model, "status": "failed", "error_code": type(exc).__name__}))
+                source = traceback.extract_tb(exc.__traceback__)[-1]
+                logger.error(json.dumps({
+                    "job_id": job_id,
+                    "model_id": model,
+                    "status": "failed",
+                    "error_code": type(exc).__name__,
+                    "source": f"{Path(source.filename).name}:{source.lineno}:{source.name}",
+                }))
                 update_job(job_id, "failed", error="Inference failed (" + type(exc).__name__ + "); check model configuration")
                 return
 
@@ -649,7 +657,7 @@ async def _generate(request: GenerateRequest):
                         request.text.strip(),
                         effective_transcript,
                         req_lang,
-                        "native-speed-batching-v7",
+                        "native-speed-batching-v8",
                         os.getenv("MODEL_CACHE_VERSION", "13"),
                         {key: value for key, value in os.environ.items()
                          if key.startswith(("QWEN_", "XTTS_", "COSY_"))

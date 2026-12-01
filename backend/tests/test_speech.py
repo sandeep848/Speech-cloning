@@ -193,6 +193,21 @@ def test_xtts_uses_full_reference_conditioning(monkeypatch, tmp_path):
     )
     assert abs(len(fast_samples) / fast_rate - 3.6) < 0.05
 
+    retry_texts = []
+
+    def shorter_clauses_only(**kwargs):
+        text = kwargs["text"]
+        retry_texts.append(text)
+        return {"wav": tone(seconds=0.25 if len(text) >= 60 else 1.5)}
+
+    monkeypatch.setattr(engine, "inference", shorter_clauses_only)
+    sentence = "Heute gehen wir gemeinsam durch den Park und trinken danach einen Kaffee im Café."
+    recovered, rate = adapter.synthesize(sentence, ref, "")
+    assert retry_texts[:2] == [sentence, sentence]
+    assert len(retry_texts) == 4
+    assert retry_texts[2].removesuffix(".") + " " + retry_texts[3] == sentence
+    assert abs(len(recovered) / rate - 3.09) < 0.05
+
 
 
 def test_cosy_internal_pieces_are_contiguous(monkeypatch, tmp_path):
