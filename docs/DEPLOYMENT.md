@@ -31,7 +31,17 @@ GitHub Pages requires VITE_API_URL set at frontend build time to the backend's H
 
 Run **GitHub Pages frontend** manually from `main`. It builds and publishes after central CI passes on GitHub-hosted runners. Set the repository Actions variable `VITE_API_URL` to the backend’s HTTPS origin before running the workflow. When a temporary tunnel URL changes, update the variable and run the workflow again.
 
-Run **Real model release validation** separately before releasing backend or model changes. It uses a trusted Linux x64 GPU runner labeled `voice-studio-models` and the `model-validation` environment. Configure the environment reviewers and reference-file variables, and install the full model runtime and `pip-audit` on the runner.
+Run **Real model release validation** from `main` before releasing backend or model changes. In GitHub Actions it uses a trusted Linux x64 GPU runner labeled `voice-studio-models` and reads the `model-validation` environment without creating a deployment record. Configure environment reviewers and the reference-file variables, and install the full model runtime and `pip-audit` on the runner.
+
+You can also run the same validation directly on the UTN GPU host from the repository root in the `qwen3` environment. Use the actual paths to a consented German reference WAV and matching transcript on that host.
+
+```bash
+MODEL_DEVICE=cuda:0 ENABLE_WHISPER=1 ENABLE_ECAPA=1 ENABLE_SCOREQ=1 ENABLE_DNSMOS=1 \
+SMOKE_REFERENCE_AUDIO=/absolute/path/to/reference.wav \
+SMOKE_REFERENCE_TEXT=/absolute/path/to/reference.txt \
+python scripts/model_smoke.py --report model-smoke.json
+python -m pip_audit --format cyclonedx-json --output runtime-sbom.json
+```
 
 Routine CI uses hosted CPU runners. It does not execute expensive TTS inference. Review the exact SHA's Final checks, model-smoke report, full installed-runtime audit/SBOM, static/security findings, staging evidence and backup before approving a release. No backend target or automatic backend production deployment is configured.
 

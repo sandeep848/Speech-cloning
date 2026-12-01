@@ -25,21 +25,37 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report', type=Path, default=Path('model-smoke.json'))
     args = parser.parse_args()
-    reference = Path(os.environ['SMOKE_REFERENCE_AUDIO'])
-    transcript = Path(os.environ['SMOKE_REFERENCE_TEXT']).read_text().strip()
-    if not reference.is_file() or not transcript:
-        raise SystemExit('A consented reference recording and transcript are required')
+    audio_path = os.getenv('SMOKE_REFERENCE_AUDIO')
+    text_path = os.getenv('SMOKE_REFERENCE_TEXT')
+    if not audio_path or not text_path:
+        raise SystemExit('Set SMOKE_REFERENCE_AUDIO and SMOKE_REFERENCE_TEXT to consented reference files.')
+    reference = Path(audio_path)
+    transcript_file = Path(text_path)
+    if not reference.is_file() or not transcript_file.is_file():
+        raise SystemExit('Both reference files must exist on the machine running the smoke test.')
+    transcript = transcript_file.read_text(encoding='utf-8').strip()
+    if not transcript:
+        raise SystemExit('The reference transcript is empty.')
+
     import torch
+
+    device = torch.device(os.environ.setdefault('MODEL_DEVICE', 'cuda:0'))
+    if device.type != 'cuda' or not torch.cuda.is_available():
+        raise SystemExit('Model release validation requires a CUDA GPU and a CUDA-enabled PyTorch install.')
+    try:
+        torch.empty(1, device=device)
+    except (RuntimeError, ValueError) as exc:
+        raise SystemExit(f'Cannot initialize {device}: {exc}') from exc
     seed = 42
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+    torch.cuda.manual_seed_all(seed)
     report = {
         'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         'python': platform.python_version(), 'platform': platform.platform(), 'seed': seed,
-        'timestamp': time.time(), 'device': os.getenv('MODEL_DEVICE', 'auto'),
+        'timestamp': time.time(), 'device': str(device),
+        'gpu': torch.cuda.get_device_name(device),
         'reference_sha256': hashlib.sha256(reference.read_bytes()).hexdigest(),
         'dependencies': {d.metadata['Name']: d.version for d in importlib.metadata.distributions()},
         'records': [], 'passed': False,
@@ -48,8 +64,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='studio-smoke-') as directory:
             for model in MODEL_IDS:
                 for repetition in range(2):
-                    if torch.cuda.is_available():
-                        torch.cuda.reset_peak_memory_stats()
+                    torch.cuda.reset_peak_memory_stats(device)
                     start = time.perf_counter()
                     output = Path(directory) / f'{model}-{repetition}.wav'
                     generate_audio(model, 'Hallo Welt. Dies ist ein Funktionstest.', reference, transcript, output)
@@ -61,7 +76,7 @@ def main():
                         'duration_s': len(samples) / rate, 'elapsed_s': time.perf_counter() - start,
                         'sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
                         'process_peak_rss_kib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                        'cuda_peak_allocated_bytes': torch.cuda.max_memory_allocated() if torch.cuda.is_available() else None,
+                        'cuda_peak_allocated_bytes': torch.cuda.max_memory_allocated(device),
                         '_output': str(output),
                     })
             evaluator = Evaluator()
