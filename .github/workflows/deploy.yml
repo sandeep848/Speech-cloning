@@ -5,16 +5,13 @@ permissions:
   contents: read
 concurrency:
   group: github-pages
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   verify:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
-  real-models:
-    needs: verify
-    uses: ./.github/workflows/model-release.yml
   build:
-    needs: [verify, real-models]
+    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -26,6 +23,18 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Validate backend URL
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: |
+          node --input-type=module <<'JS'
+          const value = process.env.VITE_API_URL;
+          const url = URL.canParse(value) ? new URL(value) : null;
+          if (!url || url.protocol !== 'https:' || ![url.origin, url.origin + '/'].includes(value)) {
+            console.error('Set the VITE_API_URL Actions variable to the HTTPS backend origin.');
+            process.exitCode = 1;
+          }
+          JS
       - run: npm ci
         working-directory: frontend
       - run: npm run build
@@ -33,7 +42,7 @@ jobs:
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
           GITHUB_PAGES_BASE: /${{ github.event.repository.name }}/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: frontend/dist
   deploy:
@@ -48,4 +57,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

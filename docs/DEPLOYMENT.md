@@ -1,10 +1,10 @@
 # Run, release and recover
 
-Use the existing `issues-and-fixes` branch and your `qwen3` environment. The full model environment has not been validated here. Install runtime requirements in that environment only; investigate resolution failures rather than creating model services.
+Use `main` and your `qwen3` environment. The full model environment has not been validated here. Install runtime requirements in that environment only; investigate resolution failures rather than creating model services.
 
 ```bash
 cd Speech-cloning
-git switch issues-and-fixes
+git switch main
 conda activate qwen3
 python -m pip install -r backend/requirements.txt
 npm --prefix frontend ci
@@ -29,7 +29,9 @@ GitHub Pages requires VITE_API_URL set at frontend build time to the backend's H
 
 ## Release prerequisites
 
-The manual Pages workflow still accepts main only; it has not been executed and main is not modified by this work. Its build now depends on both central verification and real-model validation. That validation uses the trusted self-hosted labels voice-studio-models/linux/x64 and the model-validation environment. Configure that environment's reviewers, runner, reference-file variables and complete Python runtime plus pip-audit. The github-pages environment also needs required reviewers in repository settings. Files alone do not enforce those administrator settings.
+Run **GitHub Pages frontend** manually from `main`. It builds and publishes after central CI passes on GitHub-hosted runners. Set the repository Actions variable `VITE_API_URL` to the backend’s HTTPS origin before running the workflow. When a temporary tunnel URL changes, update the variable and run the workflow again.
+
+Run **Real model release validation** separately before releasing backend or model changes. It uses a trusted Linux x64 GPU runner labeled `voice-studio-models` and the `model-validation` environment. Configure the environment reviewers and reference-file variables, and install the full model runtime and `pip-audit` on the runner.
 
 Routine CI uses hosted CPU runners. It does not execute expensive TTS inference. Review the exact SHA's Final checks, model-smoke report, full installed-runtime audit/SBOM, static/security findings, staging evidence and backup before approving a release. No backend target or automatic backend production deployment is configured.
 
