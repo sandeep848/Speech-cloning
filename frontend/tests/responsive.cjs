@@ -45,11 +45,15 @@ async function fits(page, name) {
       const page=await context.newPage();
       const errors=[];
       const submissionKeys=[];
+      let blockDiscovery = width === 1440;
       page.on('pageerror', e=>errors.push(e.message));
       await page.route('**/api/**', async route=>{
         const path=new URL(route.request().url()).pathname;
         // Source modules such as /src/api/client.ts are not backend API calls.
         if (!path.startsWith('/api/')) return route.continue();
+        if (blockDiscovery && path === '/api/models') {
+          return route.fulfill({ status: 403, contentType: 'text/html', body: '<h1>Forbidden</h1>' });
+        }
         if(path.includes('/audio')) return route.fulfill({contentType:'audio/wav',body:wav});
         if (width === 1440 && path === '/api/generations' && route.request().method() === 'POST') {
           submissionKeys.push(route.request().headers()['idempotency-key']);
@@ -68,6 +72,14 @@ async function fits(page, name) {
         return route.fulfill({json:body});
       });
       await page.goto(origin);
+      if (blockDiscovery) {
+        await page.getByRole('alert').getByText(/Backend request failed \(HTTP 403\)/).waitFor();
+        blockDiscovery = false;
+        await page.getByRole('button', { name: 'English', exact: true }).click();
+        await page.getByText('English Reference Active', { exact: true }).waitFor();
+        await page.getByRole('alert').waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'German', exact: true }).click();
+      }
       await page.getByText('German Reference Active',{exact:true}).waitFor();
       await fits(page,`${width}: initial`);
       if(width<=1100) {

@@ -42,6 +42,7 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false);
   const [metrics, setMetrics] = useState<Record<string, Evaluation>>({});
   const [notice, setNotice] = useState('');
+  const [discoveryError, setDiscoveryError] = useState('');
   const [loginRequired, setLoginRequired] = useState(false);
   const [token, setToken] = useState('');
   const [sessionVersion, setSessionVersion] = useState(0);
@@ -86,8 +87,9 @@ export default function App() {
         if (cancelled) return;
         setReference(profile.reference);
         setModels(available);
+        setDiscoveryError('');
       } catch (error) {
-        if (!cancelled) setNotice(String(error));
+        if (!cancelled) setDiscoveryError((error as Error & { status?: number }).status === 401 ? '' : String(error));
       } finally {
         if (!cancelled) timer = window.setTimeout(load, 15000);
       }
@@ -540,10 +542,13 @@ export default function App() {
         </nav>
 
         <main>
-          {notice && (
+          {(notice || discoveryError) && (
             <div className="notice" role="alert">
-              <span>{notice}</span>
-              <button onClick={() => setNotice('')}>Dismiss</button>
+              <span>{notice || discoveryError}</span>
+              <button onClick={() => {
+                if (notice) setNotice('');
+                else setDiscoveryError('');
+              }}>Dismiss</button>
             </div>
           )}
 

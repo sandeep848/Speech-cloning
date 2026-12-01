@@ -17,7 +17,7 @@ Scope: repository inventory, backend/application/security/database code, model a
 | Medium | No login/write rate limit | Repeated token guesses or rapid submissions | Bounded client-address windows; capacity/expiry tests |
 | Medium | frontend main.tsx mixed bootstrap, presets, metrics, composition and polling | Change language or unmount with in-flight requests; discovery intervals could overlap | Feature/type/App extraction, AbortController cleanup and sequential discovery; TypeScript/build pass; browser runtime check blocked |
 | Medium | No snapshot/restore utility or verified relocation/checksums | Copy database/audio then restore at a different absolute path | Offline SQLite backup and verified restore; roundtrip/corruption/overwrite tests |
-| Medium | model-release.yml was an independent optional workflow; Pages build did not depend on it | Dispatch deployment after CPU checks without real-model evidence | Manual build now requires model-release and full installed-runtime audit; configuration inspected, not dispatched |
+| Medium | CPU checks cannot validate the GPU inference runtime | A successful Pages deployment does not exercise synthesis or evaluation | Pages runs regular CI. Run the model smoke test and runtime dependency audit on the UTN GPU host before backend or model releases. See [deployment instructions](DEPLOYMENT.md#release-prerequisites). |
 | Low | status document requested separate workers/PostgreSQL despite current architecture | Read previous remaining-work table | Rewritten to require bounded in-process recovery and retain SQLite |
 
 ## Remaining confirmed limitations and suspected risks

@@ -1,6 +1,6 @@
 # Voice Comparison Studio
 
-The `issues-and-fixes` branch uses one backend process, database-backed in-process jobs, explicit authentication configuration and revocable shared-workspace sessions. See [implementation status](docs/IMPLEMENTATION_STATUS.md), [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), [tests](docs/TESTING.md), [current audit](docs/AUDIT_CURRENT.md) and [deployment/restore commands](docs/DEPLOYMENT.md). Real-model compatibility and production readiness require the outstanding verification in those documents.
+The studio uses one backend process, database-backed in-process jobs, explicit authentication configuration and revocable shared-workspace sessions. See [implementation status](docs/IMPLEMENTATION_STATUS.md), [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), [tests](docs/TESTING.md), [current audit](docs/AUDIT_CURRENT.md) and [deployment/restore commands](docs/DEPLOYMENT.md). Real-model compatibility and production readiness require the outstanding verification in those documents.
 
 Voice Comparison Studio is a unified single-environment benchmarking and evaluation platform for comparing three zero-shot voice-cloning Text-to-Speech (TTS) models side-by-side:
 
