@@ -15,7 +15,7 @@ regex
 tqdm
 omegaconf>=2.3
 HyperPyYAML>=1.2
-huggingface_hub>=0.23
+huggingface_hub>=2.5.0
 onnxruntime>=1.18
 qwen-tts
 coqui-tts
