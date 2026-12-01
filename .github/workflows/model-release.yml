@@ -11,7 +11,7 @@ jobs:
     environment: model-validation
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate all three installed models with consented reference audio
         env:
           SMOKE_REFERENCE_AUDIO: ${{ vars.SMOKE_REFERENCE_AUDIO }}

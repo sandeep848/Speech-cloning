@@ -39,7 +39,7 @@ jobs:
           results = json.loads(os.environ['RESULTS'])
           assert all(job['result'] == 'success' for job in results.values()), results
           PYTHON
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Record revision and build provenance
         env:
           BUILD_ACTOR: ${{ github.actor }}
