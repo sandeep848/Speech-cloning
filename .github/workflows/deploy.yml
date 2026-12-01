@@ -28,19 +28,21 @@ jobs:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
         run: |
           node --input-type=module <<'JS'
-          const value = process.env.VITE_API_URL;
+          import { appendFileSync } from 'node:fs';
+
+          const value = process.env.VITE_API_URL?.trim();
           const url = URL.canParse(value) ? new URL(value) : null;
           if (!url || url.protocol !== 'https:' || ![url.origin, url.origin + '/'].includes(value)) {
             console.error('Set the VITE_API_URL Actions variable to the HTTPS backend origin.');
-            process.exitCode = 1;
+            process.exit(1);
           }
+          appendFileSync(process.env.GITHUB_ENV, `VITE_API_URL=${url.origin}\n`);
           JS
       - run: npm ci
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL }}
           GITHUB_PAGES_BASE: /${{ github.event.repository.name }}/
       - uses: actions/upload-pages-artifact@v4
         with:
