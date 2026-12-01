@@ -16,7 +16,7 @@ jobs:
           cache-dependency-path: backend/requirements-test.txt
       - run: python -m pip install -r backend/requirements-test.txt
       - run: python -m pytest backend/tests/test_api.py backend/tests/test_boundaries.py -q --junitxml=reports/backend.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: backend-results
