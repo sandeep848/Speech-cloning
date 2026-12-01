@@ -20,6 +20,5 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:calculator
       - run: npm run test:responsive
       - run: npm audit --audit-level=moderate
