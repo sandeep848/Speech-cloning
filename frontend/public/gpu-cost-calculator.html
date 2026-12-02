@@ -65,6 +65,7 @@ const $ = id => document.getElementById(id);
 const providers = [...new Set(catalog.map(p => p.provider))];
 let selected = 'vast4090';
 let overrides = new Map();
+let customRateEntered = false;
 const moneyUSD = v => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2}).format(v);
 function number(id){const el=$(id), raw=Number(el.value);return Math.min(Number(el.max)||Infinity,Math.max(Number(el.min)||0,Number.isFinite(raw)?raw:0));}
 function money(value){return new Intl.NumberFormat('en-US',{style:'currency',currency:$('currency').value}).format(value*($('currency').value==='EUR'?number('fx'):1));}
@@ -88,7 +89,7 @@ function selectConfig(id){
  $('rate').value=p.rate;$('vram').value=p.vram;$('custom-model').value=p.model;$('custom-fields').hidden=!['custom','uni'].includes(id);
  render();
 }
-function compared(){return catalog.map(config).filter(p=>(p.id!=='uni'||$('university').checked)&&(p.id!=='custom'||overrides.has('custom'))&&p.vram>=Number($('min-vram').value)&&(!$('verified-only').checked||p.status==='Verified'&&!overrides.has(p.id)));}
+function compared(){return catalog.map(config).filter(p=>(p.id!=='uni'||$('university').checked)&&(p.id!=='custom'||customRateEntered)&&p.vram>=Number($('min-vram').value)&&(!$('verified-only').checked||p.status==='Verified'&&!overrides.has(p.id)));}
 function render(){
  const p=config(catalog.find(p=>p.id===selected)),s=settings(),r=calculate(p,s);
  $('monthly').textContent=money(r.monthly);$('final').textContent=money(r.monthly);
@@ -115,13 +116,13 @@ function render(){
 }
 $('provider').addEventListener('change',()=>selectConfig(catalog.find(p=>p.provider===$('provider').value).id));
 $('model').addEventListener('change',()=>selectConfig($('model').value));
-for(const id of ['rate','vram','custom-model'])$(id).addEventListener('input',()=>{const p=config(catalog.find(p=>p.id===selected));overrides.set(selected,{rate:id==='rate'?number(id):p.rate,vram:id==='vram'?number(id):p.vram,model:id==='custom-model'?$(id).value:p.model});render();});
+for(const id of ['rate','vram','custom-model'])$(id).addEventListener('input',()=>{if(id==='rate'&&selected==='custom')customRateEntered=true;const p=config(catalog.find(p=>p.id===selected));overrides.set(selected,{rate:id==='rate'?number(id):p.rate,vram:id==='vram'?number(id):p.vram,model:id==='custom-model'?$(id).value:p.model});render();});
 for(const id of ['hours','days','gpus'])for(const control of [id,id+'-number'])$(control).addEventListener('input',()=>{const value=Math.round(number(control));$(id).value=value;if(control===id)$(id+'-number').value=value;render();});
 for(const id of ['storage','network','subscription','credits','credit-provider','tax','recurring','currency','fx','min-vram','university','verified-only'])$(id).addEventListener('input',render);
 for(const el of document.querySelectorAll('input[type=number]'))el.addEventListener('change',()=>{el.value=String(el.step==='1'?Math.round(number(el.id)):number(el.id));if(el.id.endsWith('-number'))$(el.id.slice(0,-7)).value=el.value;render();});
 function setTheme(dark){document.documentElement.dataset.theme=dark?'dark':'light';$('theme').textContent=dark?'Light mode':'Dark mode';$('theme').setAttribute('aria-pressed',String(dark));}
 setTheme(window.matchMedia('(prefers-color-scheme: dark)').matches);$('theme').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme!=='dark'));
-$('reset').addEventListener('click',()=>{overrides.clear();for(const [id,value] of Object.entries({hours:4,'hours-number':4,days:30,'days-number':30,gpus:1,'gpus-number':1,storage:0,network:0,subscription:0,credits:0,tax:0,fx:.916843,currency:'USD','min-vram':0,'credit-provider':'Vast.ai'}))$(id).value=value;for(const id of ['recurring','university','verified-only'])$(id).checked=false;$('export-status').textContent='';selectConfig('vast4090');});
+$('reset').addEventListener('click',()=>{overrides.clear();customRateEntered=false;for(const [id,value] of Object.entries({hours:4,'hours-number':4,days:30,'days-number':30,gpus:1,'gpus-number':1,storage:0,network:0,subscription:0,credits:0,tax:0,fx:.916843,currency:'USD','min-vram':0,'credit-provider':'Vast.ai'}))$(id).value=value;for(const id of ['recurring','university','verified-only'])$(id).checked=false;$('export-status').textContent='';selectConfig('vast4090');});
 function csvContent(){
  const s=settings();const rows=[['Provider','GPU','VRAM GB','Base rate USD per GPU hour','Effective rate USD per GPU hour','Pricing status','Base verified date','Source','Hours per day','Days per month','GPUs','GPU hours','Storage USD','Networking USD','Subscription USD','Credits available USD','Credit provider','Monthly credits recurring','Tax percent','Compute USD','Subtotal USD','Credits applied USD','Remaining applicable credits USD','Net USD','Tax USD','Monthly USD','Annual USD','Display currency','EUR per USD','Monthly display currency','Annual display currency']];
  for(const p of compared()){const r=calculate(p,s);rows.push([p.provider,p.model,p.vram,catalog.find(x=>x.id===p.id).rate,p.rate,status(p),p.status==='Verified'?CHECKED:'',p.url||'',s.hours,s.days,s.gpus,r.gpuHours,number('storage'),number('network'),number('subscription'),s.credits,s.creditProvider,s.recurring,s.tax,r.compute,r.subtotal,r.used,r.remaining,r.net,r.tax,r.monthly,r.annual,$('currency').value,number('fx'),r.monthly*($('currency').value==='EUR'?number('fx'):1),r.annual*($('currency').value==='EUR'?number('fx'):1)]);}
