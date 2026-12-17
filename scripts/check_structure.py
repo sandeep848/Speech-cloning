@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 errors = []
 for path in ROOT.rglob("*"):
     rel = path.relative_to(ROOT)
-    if any(part in ("node_modules", ".git", "dist", "__pycache__") for part in rel.parts):
+    if any(part.startswith(".venv") or part in ("node_modules", ".git", "dist", "__pycache__") for part in rel.parts):
         continue
     if path.suffix in (".tsx", ".css", ".ts") and rel.parts[0] != "frontend":
         errors.append(f"UI file outside frontend: {rel}")

@@ -500,3 +500,18 @@ def test_length_preview_keeps_original_when_it_cannot_preserve_audio(tmp_path):
         response = api.get("/api/recordings/preview-b/audio?normalize_length=1")
         assert response.status_code == 200
         assert response.content == second.read_bytes()
+
+
+def test_listener_credential_never_unlocks_studio(monkeypatch, tmp_path):
+    monkeypatch.setenv("ENABLE_RESEARCH", "1")
+    monkeypatch.setenv("API_TOKEN", "studio-secret")
+    monkeypatch.setenv("RESEARCH_DIR", str(tmp_path))
+    with TestClient(backend.app) as api:
+        listener = {"Authorization": "Listen " + "A" * 43}
+        for path in ("/api/models", "/api/research", "/api/listen/next", "/api/experiments"):
+            assert api.get(path, headers=listener).status_code == 401
+        admin = {"Authorization": "Bearer studio-secret"}
+        assert api.get("/api/research", headers=admin).status_code == 200
+        assert api.get("/api/listen/next", headers=admin).status_code == 401
+        monkeypatch.setenv("ALLOW_REFERENCE_UPLOAD", "0")
+        assert api.post("/api/references/upload", headers=admin, files={"file": ("sample.wav", b"x")}).status_code == 403

@@ -27,3 +27,12 @@ reports/
 model-smoke.json
 runtime-sbom.json
 api-sbom.json
+
+# Private studies, invitation codes, deployment credentials and local test environments
+.research/
+research-data/
+study-inputs/
+deploy/.env
+deploy/local/
+*.private.json
+.venv*/

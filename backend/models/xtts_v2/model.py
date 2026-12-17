@@ -13,7 +13,6 @@ _latent_cache: dict[tuple[str, float], tuple[object, object]] = {}
 
 
 def _configure_weights_dir() -> None:
-    os.environ.setdefault("COQUI_TOS_AGREED", "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     cache_base = Path(
         os.getenv("VOICE_STUDIO_MODEL_CACHE", str(Path.home() / ".cache/voice-studio"))

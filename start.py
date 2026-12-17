@@ -132,7 +132,6 @@ def main() -> int:
     os.environ.setdefault("TTS_HOME", str(local_storage_base / "tts"))
     os.environ.setdefault("COSY_MODEL_DIR", str(local_storage_base / "cosyvoice3"))
     os.environ.setdefault("QWEN_MODEL_DIR", str(local_storage_base / "qwen3"))
-    os.environ.setdefault("COQUI_TOS_AGREED", "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     os.environ.setdefault("XTTS_SPEED", "0.95")
     os.environ.setdefault("GENERATION_LANGUAGE", "German")

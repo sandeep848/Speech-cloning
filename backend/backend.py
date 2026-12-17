@@ -41,6 +41,10 @@ from app.security.rate_limit import RateLimiter
 from app.security.body_limit import BodyLimitMiddleware
 from app.services.audio import validate_pcm, atomic_write, adjust_silent_pauses
 from app.repositories import jobs as job_repository
+from app.services.agreement import agreement as calculate_agreement
+from app.routes.research import routes as research_routes
+from app.db.schema import initialize
+from app.services.provenance import job_identity, save_job, verify_cached
 
 ROOT = Path(
     os.environ.get("VOICE_STUDIO_DATA", Path(__file__).parent / "data")
@@ -121,43 +125,9 @@ def db():
 
 
 with db() as c:
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS references_audio (id TEXT PRIMARY KEY, sha256 TEXT, filename TEXT, path TEXT, created REAL)"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, text TEXT, reference_id TEXT, created REAL)"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, batch_id TEXT, model_id TEXT, status TEXT, output TEXT, error TEXT, created REAL, updated REAL, cache_key TEXT)"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS metrics (job_id TEXT, name TEXT, value REAL, evaluator TEXT, PRIMARY KEY(job_id,name))"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS evaluation_runs (job_id TEXT PRIMARY KEY, status TEXT, error TEXT, updated REAL)"
-    )
-    for column in ("started_at", "runtime_seconds"):
-        existing_columns = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
-        if column not in existing_columns:
-            c.execute(f"ALTER TABLE jobs ADD COLUMN {column} REAL")
-    job_repository.migrate(c)
-    c.execute("CREATE TABLE IF NOT EXISTS generation_requests (key TEXT PRIMARY KEY, fingerprint TEXT, response TEXT)")
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS reference_profiles (id INTEGER PRIMARY KEY CHECK(id=1), reference_id TEXT, transcript TEXT NOT NULL DEFAULT '', updated REAL)"
-    )
-    c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS human_ratings (job_id TEXT, rater TEXT, category TEXT, rating INTEGER, PRIMARY KEY(job_id,rater,category))"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS evaluation_errors (job_id TEXT, name TEXT, reason TEXT, PRIMARY KEY(job_id,name))"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS batch_runs (id TEXT PRIMARY KEY, params TEXT, created REAL)"
-    )
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS batch_generations (batch_id TEXT, generation_id TEXT, PRIMARY KEY(batch_id,generation_id))"
-    )
+    initialize(c)
+
+app.include_router(research_routes(ROOT))
 
 REFERENCE_DIR = Path(
     os.getenv("REFERENCE_DIR", Path(__file__).resolve().parent / "reference")
@@ -231,7 +201,7 @@ def load_backend_reference():
 @app.post("/api/admin/reload-reference")
 def reload_backend_reference(authorization: str | None = Header(None)):
     token = os.environ.get("ADMIN_TOKEN")
-    if not token or authorization != "Bearer " + token:
+    if not token or not hmac.compare_digest(authorization or "", "Bearer " + token):
         raise HTTPException(403, "Admin token required")
     return {"loaded": install_backend_reference()}
 
@@ -344,6 +314,8 @@ async def upload_reference(
     file: UploadFile = File(...),
     transcript: str = Form(""),
 ):
+    if os.getenv("ALLOW_REFERENCE_UPLOAD", "1") != "1":
+        raise HTTPException(403, "Reference uploads are disabled")
     if not file.filename or not file.filename.lower().endswith(".wav"):
         raise HTTPException(400, "Reference must be a .wav file")
     # Bound memory even for chunked uploads without a Content-Length header.
@@ -412,7 +384,10 @@ def execute_worker(
             _request_language.reset(token)
         t_elapsed = time.perf_counter() - t0
         validate_pcm(temporary.read_bytes(), minimum=0.001, maximum=3600)
+        checksum = hashlib.sha256(temporary.read_bytes()).hexdigest()
         os.replace(temporary, output)
+        with db() as c:
+            c.execute("UPDATE job_provenance SET output_hash=? WHERE job_id=?", (checksum,job_id))
         from models import get_timing, record_timing
         for key in ("latency_s", "first_audio_ms"):
             value = get_timing(temporary, key)
@@ -649,36 +624,15 @@ async def _generate(request: GenerateRequest):
             (batch_id, request.text.strip(), selected_reference, now),
         )
         for model in request.models:
-            key = hashlib.sha256(
-                json.dumps(
-                    [
-                        model,
-                        ref["sha256"],
-                        request.text.strip(),
-                        effective_transcript,
-                        req_lang,
-                        "native-speed-batching-v8",
-                        os.getenv("MODEL_CACHE_VERSION", "13"),
-                        {key: value for key, value in os.environ.items()
-                         if key.startswith(("QWEN_", "XTTS_", "COSY_"))
-                         or key in ("MAX_INTERNAL_PAUSE_MS", "MODEL_DEVICE", "SPEECH_RATE",
-                                        "COMMA_PAUSE_MS", "SENTENCE_PAUSE_MS", "SPLIT_ON_COMMA",
-                                        "PARAGRAPH_PAUSE_MS", "CONTINUATION_PAUSE_MS")},
-                        os.getenv("QWEN_MODEL", ""),
-                        os.getenv("COSY_MODEL_DIR", ""),
-                        os.getenv("XTTS_MODEL", ""),
-                    ],
-                    sort_keys=True,
-                ).encode()
-            ).hexdigest()
+            key, provenance = job_identity(model, ref["sha256"], request.text.strip(), effective_transcript, req_lang)
             prior = c.execute(
-                "SELECT output,runtime_seconds FROM jobs WHERE cache_key=? AND status='complete' AND output IS NOT NULL ORDER BY created DESC LIMIT 1",
+                "SELECT id,output,runtime_seconds FROM jobs WHERE cache_key=? AND status='complete' AND output IS NOT NULL ORDER BY created DESC LIMIT 1",
                 (key,),
             ).fetchone()
             if not request.use_cache:
                 prior = None
             job_id = str(uuid.uuid4())
-            out = prior["output"] if prior and Path(prior["output"]).exists() else None
+            out = prior["output"] if prior and verify_cached(c, prior) else None
             c.execute(
                 "INSERT INTO jobs (id,batch_id,model_id,status,output,error,created,updated,cache_key,runtime_seconds) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -694,6 +648,7 @@ async def _generate(request: GenerateRequest):
                     prior["runtime_seconds"] if out else None,
                 ),
             )
+            save_job(c, job_id, provenance, prior["id"] if out else None)
             if not out:
                 job_repository.save(c, job_id, model, request.text.strip(), ref["path"], effective_transcript, req_lang)
             planned.append((job_id, model, out))
@@ -908,33 +863,7 @@ def agreement(category: str = "naturalness"):
             "SELECT job_id,rater,rating FROM human_ratings WHERE category=?",
             (category,),
         ).fetchall()
-    raters = sorted(set(x["rater"] for x in rows))
-    by = {(x["job_id"], x["rater"]): x["rating"] for x in rows}
-    if len(raters) < 2:
-        return {"status": "insufficient_raters", "kappa": None}
-    a, b = raters[:2]
-    common = sorted(
-        set(x["job_id"] for x in rows if x["rater"] == a)
-        & set(x["job_id"] for x in rows if x["rater"] == b)
-    )
-    if len(common) < 2:
-        return {"status": "insufficient_shared_items", "kappa": None}
-    try:
-        from sklearn.metrics import cohen_kappa_score
-
-        scores = [by[(j, a)] for j in common]
-        other = [by[(j, b)] for j in common]
-        kappa = float(cohen_kappa_score(scores, other))
-        weighted = float(cohen_kappa_score(scores, other, weights="quadratic"))
-        return {
-            "status": "completed" if math.isfinite(kappa) else "undefined",
-            "kappa": kappa if math.isfinite(kappa) else None,
-            "weighted_kappa": weighted if math.isfinite(weighted) else None,
-            "raters": [a, b],
-            "items": len(common),
-        }
-    except Exception as e:
-        return {"status": "unavailable", "reason": str(e), "kappa": None}
+    return calculate_agreement(rows)
 
 
 @app.post("/api/batches", status_code=202)
@@ -1021,6 +950,11 @@ def export_batch(batch_id: str):
             "SELECT * FROM metrics WHERE job_id IN (SELECT id FROM jobs WHERE batch_id=?)",
             (batch_id,),
         ).fetchall()
+        provenance = [
+            {"job_id": item["job_id"], "cached_from": item["reused_from"],
+             "output_sha256": item["output_hash"], **json.loads(item["detail"])}
+            for item in c.execute("SELECT p.* FROM job_provenance p JOIN jobs j ON p.job_id=j.id WHERE j.batch_id=?", (batch_id,))
+        ]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         out = io.StringIO()
@@ -1042,6 +976,7 @@ def export_batch(batch_id: str):
             if r["output"] and Path(r["output"]).is_file():
                 archive.write(r["output"], f"audio/{r['model_id']}_{r['id']}.wav")
         archive.writestr("jobs.csv", out.getvalue())
+        archive.writestr("provenance.json", json.dumps(provenance))
         out = io.StringIO()
         writer = csv.writer(out)
         writer.writerow(["job_id", "metric", "value", "evaluator"])
@@ -1141,7 +1076,11 @@ async def protect_api(request: Request, call_next):
         if request.url.path == "/api/session" and request.method == "DELETE":
             revoke_session(request.cookies.get("studio_session", ""))
         public = ("/api/health", "/api/session", "/api/admin/reload-reference")
-        if request.url.path not in public and not authenticated(request):
+        # Listener routes enforce a separate, revocable invitation for each request.
+        listener = request.url.path.startswith("/api/listen/")
+        if listener and not RATE_LIMITER.allow((host, "listener"), 240):
+            return JSONResponse({"detail":"Too many requests"},status_code=429)
+        if request.url.path not in public and not listener and not authenticated(request):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     request_id = uuid.uuid4().hex
     started = time.perf_counter()
