@@ -1121,3 +1121,7 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+.rating-inputs-row { flex-wrap: wrap; }
+.rating-inputs-row label { min-width: 0; max-width: 100%; }
+.rating-inputs-row input { min-width: 0; width: 100%; padding: 11px; border: 1px solid #cbd5e1; border-radius: 6px; }

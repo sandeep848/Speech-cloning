@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { API, req, post } from './api/client';
+import { Research, SystemPanel } from './features/research/Research';
 import { AudioPlayer } from './components/AudioPlayer';
 
 import { Model, Job, Evaluation, defaults } from './api/types';
@@ -28,8 +29,17 @@ interface ReferenceInfo {
 }
 
 
+const studioTabs = ['Compare', 'Metrics', 'Evaluation'] as const;
+const expandedTabs = [...studioTabs, 'Research', 'System'] as const;
+type Tab = (typeof expandedTabs)[number];
+const tabNames: Record<Tab,string> = {
+  Compare: 'Voice Comparison', Metrics: 'Benchmark Metrics', Evaluation: 'Blind Evaluation',
+  Research: 'Research', System: 'System'
+};
+
 export default function App() {
-  const [tab, setTab] = useState<'Compare' | 'Metrics' | 'Evaluation'>('Compare');
+  const [tab, setTab] = useState<Tab>('Compare');
+  const [research, setResearch] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [language, setLanguage] = useState<'German' | 'English'>('German');
   const [models, setModels] = useState<Model[]>(defaults);
@@ -46,6 +56,8 @@ export default function App() {
   const [loginRequired, setLoginRequired] = useState(false);
   const [token, setToken] = useState('');
   const [sessionVersion, setSessionVersion] = useState(0);
+  const [rater, setRater] = useState('Evaluator');
+  const [category, setCategory] = useState('naturalness');
   const [rating, setRating] = useState(5);
   const [ratingJob, setRatingJob] = useState('');
   const [agreement, setAgreement] = useState('');
@@ -54,6 +66,13 @@ export default function App() {
   const dragged = useRef('');
   const restoreDraft = useRef(Boolean(batchId));
   const pendingSubmission = useRef<{ payload: string; key: string } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    req<{research?: boolean}>('/api/features', {signal: controller.signal})
+      .then(features => { if (!controller.signal.aborted) setResearch(features.research === true); })
+      .catch(() => { if (!controller.signal.aborted) setResearch(false); });
+    return () => controller.abort();
+  }, [sessionVersion]);
   const [clock, setClock] = useState(Date.now());
 
   useEffect(() => {
@@ -369,11 +388,11 @@ export default function App() {
     try {
       await post('/api/ratings', {
         job_id: ratingJob,
-        rater: 'Evaluator',
-        category: 'naturalness',
+        rater: rater.trim(),
+        category,
         rating,
       });
-      const result = await req('/api/agreement');
+      const result = await req('/api/agreement?category=' + category);
       setAgreement(
         result.kappa == null
           ? 'Agreement needs at least two raters with varied scores on shared recordings.'
@@ -500,20 +519,16 @@ export default function App() {
       </aside>
 
       <div className="main">
-        <nav aria-label="Studio navigation">
+        <nav className={research ? 'expanded' : undefined} aria-label="Studio navigation">
           <div className="nav-tabs">
-            {(['Compare', 'Metrics', 'Evaluation'] as const).map((t) => (
+            {(research ? expandedTabs : studioTabs).map((t) => (
               <button
                 key={t}
                 className={tab === t ? 'selected' : ''}
                 aria-current={tab === t ? 'page' : undefined}
                 onClick={() => setTab(t)}
               >
-                {t === 'Compare'
-                  ? 'Voice Comparison'
-                  : t === 'Metrics'
-                  ? 'Benchmark Metrics'
-                  : 'Blind Evaluation'}
+                {tabNames[t]}
               </button>
             ))}
           </div>
@@ -584,6 +599,8 @@ export default function App() {
             </form>
           )}
 
+          {tab === 'Research' && research && !loginRequired && <Research />}
+          {tab === 'System' && research && !loginRequired && <SystemPanel models={models} />}
           {tab === 'Compare' && (
             <>
               <div className="heading">
@@ -948,22 +965,20 @@ export default function App() {
             <div className="evaluation-view">
               <div className="heading">
                 <div>
-                  <h1>Blind Subjective MOS Evaluation</h1>
+                  <h1>Listening feedback</h1>
                   <p>
-                    Conduct unbiased blind A/B/X listening tests without model brand bias.
-                    Voices are randomized and anonymized to eliminate model preconceptions.
+                    Listen with model names hidden, then rate each recording.
                   </p>
                 </div>
               </div>
 
-              {/* Blind A/B/X Evaluation Section */}
+              {/* Studio feedback */}
               <div className="panel blind-panel">
                 <div className="panel-header-row">
                   <div>
-                    <h2>Blind Subjective MOS Evaluation</h2>
+                    <h2>Listening feedback</h2>
                     <p>
-                      Assess voice naturalness and articulation on a 1–5 scale. Voices are randomized
-                      and anonymized to eliminate model preconceptions.
+                      Use a different evaluator ID for each listener. Saving again replaces that listener’s score for this recording and category.
                     </p>
                   </div>
                   {completedJobs.length > 0 && (
@@ -1004,6 +1019,16 @@ export default function App() {
                     </div>
 
                     <div className="rating-inputs-row" style={{ marginTop: '20px' }}>
+                      <label>Evaluator ID
+                        <input maxLength={100} value={rater} onChange={e => setRater(e.target.value)} />
+                      </label>
+                      <label>Category
+                        <select value={category} onChange={e => { setCategory(e.target.value); setAgreement(''); }}>
+                          <option value="naturalness">Naturalness</option>
+                          <option value="similarity">Speaker similarity</option>
+                          <option value="intelligibility">Intelligibility</option>
+                        </select>
+                      </label>
                       <label>
                         Recording Engine
                         <select
@@ -1029,16 +1054,16 @@ export default function App() {
                           value={rating}
                           onChange={(e) => setRating(Number(e.target.value))}
                         >
-                          <option value={5}>5 - Excellent (Near Human)</option>
-                          <option value={4}>4 - Good (Natural Speech)</option>
-                          <option value={3}>3 - Fair (Minor Artifacts)</option>
-                          <option value={2}>2 - Poor (Noticeable Flaws)</option>
-                          <option value={1}>1 - Bad (Severely Degraded)</option>
+                          <option value={5}>5 - Excellent</option>
+                          <option value={4}>4 - Good</option>
+                          <option value={3}>3 - Fair</option>
+                          <option value={2}>2 - Poor</option>
+                          <option value={1}>1 - Bad</option>
                         </select>
                       </label>
                       <button
                         className="primary"
-                        disabled={!ratingJob}
+                        disabled={!ratingJob || !rater.trim()}
                         onClick={saveRating}
                       >
                         Submit Score

@@ -1,0 +1,32 @@
+.study { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
+.study .heading, .study .panel { margin: 0; }
+.study .panel { padding: clamp(16px, 2vw, 26px); min-width: 0; overflow-wrap: anywhere; }
+.study h1, .study h2 { margin: 4px 0 10px; }
+.study h2 { font-size: 18px; }
+.study p { font-size: 14px; color: #475569; line-height: 1.6; margin: 8px 0 12px; }
+.study p[role="alert"] { color: #991b1b; }
+.study-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); gap: 12px; }
+.study-label { color: #1d4ed8; font-size: 12px; font-weight: 700; margin-bottom: 12px; }
+.study-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin: 18px 0; }
+.study-actions label, .listening label { display: grid; gap: 6px; font-size: 14px; min-width: 0; }
+.study-actions select, .listening input[type=password] { padding: 10px; border: 1px solid #94a3b8; border-radius: 6px; max-width: 100%; min-width: 0; }
+.study progress { display: block; width: 100%; accent-color: #2563eb; margin: 6px 0; }
+.study .table-responsive { overflow: auto; max-height: 425px; }
+.study .benchmark-table { min-width: 890px; table-layout: auto; }
+.study .benchmark-table th, .study .benchmark-table td { min-width: 95px; padding: 12px 10px; font-size: 13px; }
+.listening { width: min(96%, 640px); margin: 0 auto; padding: 24px 6px; }
+.listening form { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.listening fieldset { display: flex; gap: 8px; justify-content: space-between; padding: 10px 0; border: 0; margin: 0; min-width: 0; }
+.listening fieldset label { text-align: center; padding: 6px; cursor: pointer; }
+.listening input { accent-color: #2563eb; }
+.listening .consent { display: flex; gap: 8px; align-items: center; line-height: 1.5; }
+.listening audio { width: 100%; margin-bottom: 16px; }
+nav.expanded { min-height: 64px; height: auto; flex-wrap: wrap; gap: 10px; padding-block: 8px; }
+.expanded .nav-tabs { gap: 14px; height: auto; flex-wrap: wrap; }
+.expanded .nav-tabs button { min-height: 42px; }
+@media (max-width: 760px) {
+  .expanded .nav-tabs { width: 100%; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+  .expanded .nav-tabs button { padding: 5px 2px; }
+  .study .heading { flex-wrap: wrap; gap: 10px; }
+  .study-actions label, .study-actions select { width: 100%; }
+}

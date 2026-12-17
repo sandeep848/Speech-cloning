@@ -95,7 +95,7 @@ export const METRIC_DEFS: MetricDef[] = [
   },
   {
     key: 'scoreq',
-    label: 'ScoreQ Quality (MOS)',
+    label: 'SCOREQ predicted quality',
     benchmark: 'Good: > 4.20 | OK: 3.80–4.20 | Bad: < 3.80',
     category: 'Acoustic Quality',
     higherIsBetter: true,
